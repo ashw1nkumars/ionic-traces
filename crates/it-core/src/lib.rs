@@ -1,6 +1,7 @@
 // Index loops read better than iterator chains in the numeric kernels.
 #![allow(clippy::needless_range_loop)]
 
+pub mod analysis;
 pub mod circuit;
 pub mod lu;
 pub mod mna;

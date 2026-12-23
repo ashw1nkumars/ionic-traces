@@ -12,3 +12,10 @@ dependencies = [
 [[package]]
 name = "it-core"
 version = "0.1.0"
+
+[[package]]
+name = "it-verify"
+version = "0.1.0"
+dependencies = [
+ "it-core",
+]
