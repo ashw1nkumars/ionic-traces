@@ -1,0 +1,8 @@
+Half-wave rectifier with a smoothing capacitor
+V1 in 0 SIN(0 5 1k)
+D1 in out dmod
+C1 out 0 4.7u
+RL out 0 2.2k
+.model dmod D(IS=1e-14 N=1.1 RS=1 CJO=2p TT=5n)
+.tran 5u 5m 0 0.2u
+.end

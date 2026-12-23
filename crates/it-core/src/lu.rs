@@ -76,6 +76,7 @@ pub struct SparseLu<T> {
     col_ptr: Vec<usize>,
     row_idx: Vec<usize>,
     factors: Option<Factors<T>>,
+    scratch: Scratch<T>,
     pub stats: LuStats,
 }
 
@@ -86,6 +87,7 @@ impl<T: Scalar> SparseLu<T> {
             col_ptr: Vec::new(),
             row_idx: Vec::new(),
             factors: None,
+            scratch: Scratch::new(),
             stats: LuStats::default(),
         }
     }
@@ -108,11 +110,13 @@ impl<T: Scalar> SparseLu<T> {
             }
             self.stats.repivot += 1;
         }
-        let f = full_factor(a)?;
-        self.n = a.n();
-        self.col_ptr = a.pattern.col_ptr.clone();
-        self.row_idx = a.pattern.row_idx.clone();
-        self.factors = Some(f);
+        full_factor(a, &mut self.scratch, &mut self.factors)?;
+        if self.n != a.n() || self.col_ptr != a.pattern.col_ptr || self.row_idx != a.pattern.row_idx
+        {
+            self.n = a.n();
+            self.col_ptr.clone_from(&a.pattern.col_ptr);
+            self.row_idx.clone_from(&a.pattern.row_idx);
+        }
         self.stats.full += 1;
         Ok(())
     }
@@ -176,32 +180,88 @@ fn refactor<T: Scalar>(f: &mut Factors<T>, a_vals: &[T]) -> bool {
     true
 }
 
-/// One elimination step recorded during the first factorization.
+/// One elimination step of a full factorization, recorded for replay.
 struct LogStep {
     pivot_row: usize,
     pivot_col: usize,
-    /// Rows updated, each with the columns touched in the pivot row.
-    rows: Vec<(usize, Vec<usize>)>,
+    /// Columns of the pivot row that are still active (`log_ucols` range).
+    ucols: (usize, usize),
+    /// Rows that were updated (`log_rows` range).
+    rows: (usize, usize),
 }
 
-fn full_factor<T: Scalar>(a: &SparseMatrix<T>) -> Result<Factors<T>, SingularError> {
-    let n = a.n();
-    let p = &a.pattern;
-    let mut rows: Vec<Vec<(usize, T)>> = vec![Vec::new(); n];
-    for c in 0..n {
-        for k in p.col_ptr[c]..p.col_ptr[c + 1] {
-            rows[p.row_idx[k]].push((c, a.vals[k]));
+/// Buffers reused across full factorizations, so a re-pivot does not
+/// allocate once they have grown to the size the circuit needs.
+struct Scratch<T> {
+    rows: Vec<Vec<(usize, T)>>,
+    row_done: Vec<bool>,
+    col_done: Vec<bool>,
+    col_max: Vec<f64>,
+    col_cnt: Vec<usize>,
+    row_cnt: Vec<usize>,
+    urow: Vec<(usize, T)>,
+    log: Vec<LogStep>,
+    log_ucols: Vec<usize>,
+    log_rows: Vec<usize>,
+}
+
+impl<T> Scratch<T> {
+    fn new() -> Self {
+        Scratch {
+            rows: Vec::new(),
+            row_done: Vec::new(),
+            col_done: Vec::new(),
+            col_max: Vec::new(),
+            col_cnt: Vec::new(),
+            row_cnt: Vec::new(),
+            urow: Vec::new(),
+            log: Vec::new(),
+            log_ucols: Vec::new(),
+            log_rows: Vec::new(),
         }
     }
-    for r in &mut rows {
-        r.sort_by_key(|e| e.0);
+}
+
+fn full_factor<T: Scalar>(
+    a: &SparseMatrix<T>,
+    sc: &mut Scratch<T>,
+    out: &mut Option<Factors<T>>,
+) -> Result<(), SingularError> {
+    let n = a.n();
+    let p = &a.pattern;
+    sc.rows.resize_with(n, Vec::new);
+    sc.rows.truncate(n);
+    for r in &mut sc.rows {
+        r.clear();
     }
-    let mut row_done = vec![false; n];
-    let mut col_done = vec![false; n];
-    let mut log: Vec<LogStep> = Vec::with_capacity(n);
-    let mut col_max = vec![0.0f64; n];
-    let mut col_cnt = vec![0usize; n];
-    let mut row_cnt = vec![0usize; n];
+    // Columns are visited in order, so every row ends up sorted by column.
+    for c in 0..n {
+        for k in p.col_ptr[c]..p.col_ptr[c + 1] {
+            sc.rows[p.row_idx[k]].push((c, a.vals[k]));
+        }
+    }
+    sc.row_done.clear();
+    sc.row_done.resize(n, false);
+    sc.col_done.clear();
+    sc.col_done.resize(n, false);
+    sc.col_max.resize(n, 0.0);
+    sc.col_cnt.resize(n, 0);
+    sc.row_cnt.resize(n, 0);
+    sc.log.clear();
+    sc.log_ucols.clear();
+    sc.log_rows.clear();
+    let Scratch {
+        rows,
+        row_done,
+        col_done,
+        col_max,
+        col_cnt,
+        row_cnt,
+        urow,
+        log,
+        log_ucols,
+        log_rows,
+    } = sc;
 
     for step in 0..n {
         col_max.fill(0.0);
@@ -254,13 +314,16 @@ fn full_factor<T: Scalar>(a: &SparseMatrix<T>) -> Result<Factors<T>, SingularErr
             .find(|e| e.0 == pc)
             .map(|e| e.1)
             .expect("pivot entry");
-        let urow: Vec<(usize, T)> = rows[pr]
-            .iter()
-            .filter(|e| !col_done[e.0] && e.0 != pc)
-            .copied()
-            .collect();
-        let ucols: Vec<usize> = urow.iter().map(|e| e.0).collect();
-        let mut updated = Vec::new();
+        urow.clear();
+        urow.extend(
+            rows[pr]
+                .iter()
+                .filter(|e| !col_done[e.0] && e.0 != pc)
+                .copied(),
+        );
+        let ucols_start = log_ucols.len();
+        log_ucols.extend(urow.iter().map(|e| e.0));
+        let rows_start = log_rows.len();
         for i in 0..n {
             if row_done[i] || i == pr {
                 continue;
@@ -270,89 +333,98 @@ fn full_factor<T: Scalar>(a: &SparseMatrix<T>) -> Result<Factors<T>, SingularErr
             };
             let m = rows[i][pos].1 / pivot_val;
             rows[i][pos].1 = m;
-            for &(j, u) in &urow {
+            for &(j, u) in urow.iter() {
                 match rows[i].binary_search_by_key(&j, |e| e.0) {
                     Ok(q) => rows[i][q].1 -= m * u,
                     Err(q) => rows[i].insert(q, (j, -(m * u))),
                 }
             }
-            updated.push((i, ucols.clone()));
+            log_rows.push(i);
         }
         row_done[pr] = true;
         col_done[pc] = true;
         log.push(LogStep {
             pivot_row: pr,
             pivot_col: pc,
-            rows: updated,
+            ucols: (ucols_start, log_ucols.len()),
+            rows: (rows_start, log_rows.len()),
         });
     }
 
-    let mut row_start = vec![0; n + 1];
-    for i in 0..n {
-        row_start[i + 1] = row_start[i] + rows[i].len();
+    let f = out.get_or_insert_with(|| Factors {
+        row_start: Vec::new(),
+        cols: Vec::new(),
+        lu: Vec::new(),
+        a_map: Vec::new(),
+        steps: Vec::new(),
+        ops: Vec::new(),
+        updates: Vec::new(),
+        row_perm: Vec::new(),
+        col_perm: Vec::new(),
+        col_step: Vec::new(),
+    });
+    f.row_start.clear();
+    f.row_start.push(0);
+    for r in rows.iter() {
+        f.row_start
+            .push(f.row_start[f.row_start.len() - 1] + r.len());
     }
-    let total = row_start[n];
-    let mut cols = Vec::with_capacity(total);
-    for r in &rows {
-        cols.extend(r.iter().map(|e| e.0));
+    let total = f.row_start[n];
+    f.cols.clear();
+    f.lu.clear();
+    for r in rows.iter() {
+        for e in r {
+            f.cols.push(e.0);
+            f.lu.push(e.1);
+        }
     }
-    let find = |row: usize, col: usize| -> usize {
+    debug_assert_eq!(f.lu.len(), total);
+    let find = |cols: &[usize], row_start: &[usize], row: usize, col: usize| -> usize {
         let slice = &cols[row_start[row]..row_start[row + 1]];
         row_start[row] + slice.binary_search(&col).expect("pattern entry")
     };
-    let mut a_map = vec![0; a.vals.len()];
+    f.a_map.clear();
+    f.a_map.resize(a.vals.len(), 0);
     for c in 0..n {
         for k in p.col_ptr[c]..p.col_ptr[c + 1] {
-            a_map[k] = find(p.row_idx[k], c);
+            f.a_map[k] = find(&f.cols, &f.row_start, p.row_idx[k], c);
         }
     }
-    let mut steps = Vec::with_capacity(n);
-    let mut ops = Vec::new();
-    let mut updates = Vec::new();
-    let mut row_perm = Vec::with_capacity(n);
-    let mut col_perm = Vec::with_capacity(n);
-    let mut col_step = vec![0; n];
+    f.steps.clear();
+    f.ops.clear();
+    f.updates.clear();
+    f.row_perm.clear();
+    f.col_perm.clear();
+    f.col_step.clear();
+    f.col_step.resize(n, 0);
     for (k, s) in log.iter().enumerate() {
-        let op_start = ops.len();
-        for (i, ucols) in &s.rows {
-            let upd_start = updates.len();
-            for &j in ucols {
-                updates.push((find(*i, j), find(s.pivot_row, j)));
+        let op_start = f.ops.len();
+        for &i in &log_rows[s.rows.0..s.rows.1] {
+            let upd_start = f.updates.len();
+            for &j in &log_ucols[s.ucols.0..s.ucols.1] {
+                let dst = find(&f.cols, &f.row_start, i, j);
+                let src = find(&f.cols, &f.row_start, s.pivot_row, j);
+                f.updates.push((dst, src));
             }
-            ops.push(RowOp {
-                row: *i,
-                l_pos: find(*i, s.pivot_col),
+            let l_pos = find(&f.cols, &f.row_start, i, s.pivot_col);
+            f.ops.push(RowOp {
+                row: i,
+                l_pos,
                 upd_start,
-                upd_end: updates.len(),
+                upd_end: f.updates.len(),
             });
         }
-        steps.push(Step {
-            pivot_pos: find(s.pivot_row, s.pivot_col),
+        let pivot_pos = find(&f.cols, &f.row_start, s.pivot_row, s.pivot_col);
+        f.steps.push(Step {
+            pivot_pos,
             op_start,
-            op_end: ops.len(),
+            op_end: f.ops.len(),
         });
-        row_perm.push(s.pivot_row);
-        col_perm.push(s.pivot_col);
-        col_step[s.pivot_col] = k;
+        f.row_perm.push(s.pivot_row);
+        f.col_perm.push(s.pivot_col);
+        f.col_step[s.pivot_col] = k;
     }
-    let mut lu = vec![T::zero(); total];
-    for (row, r) in rows.iter().enumerate() {
-        for (q, e) in r.iter().enumerate() {
-            lu[row_start[row] + q] = e.1;
-        }
-    }
-    Ok(Factors {
-        row_start,
-        cols,
-        lu,
-        a_map,
-        steps,
-        ops,
-        updates,
-        row_perm,
-        col_perm,
-        col_step,
-    })
+    Ok(())
 }
 
 #[cfg(test)]

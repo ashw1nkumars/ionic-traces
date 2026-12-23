@@ -1,0 +1,18 @@
+Five-stage CMOS ring oscillator
+* verify: osc v(n1)
+.subckt inv in out vdd
+Mp out in vdd vdd pm W=20u L=1u
+Mn out in 0 0 nm W=10u L=1u
+Cl out 0 40f
+.ends
+Vdd vdd 0 DC 3.3
+X1 n5 n1 vdd inv
+X2 n1 n2 vdd inv
+X3 n2 n3 vdd inv
+X4 n3 n4 vdd inv
+X5 n4 n5 vdd inv
+.model nm NMOS(VTO=0.7 KP=110u LAMBDA=0.04 CGSO=0.3n CGDO=0.3n)
+.model pm PMOS(VTO=-0.7 KP=45u LAMBDA=0.05 CGSO=0.3n CGDO=0.3n)
+.ic v(n1)=3.3 v(n2)=0 v(n3)=3.3 v(n4)=0 v(n5)=0
+.tran 20p 40n 0 10p uic
+.end

@@ -111,6 +111,7 @@ pub struct DiodeDev {
     pub p: DiodeParams,
     t: Terms<2>,
     qk: usize,
+    last_i: [f64; 2],
     vcrit: f64,
     v_old: f64,
     i_old: f64,
@@ -122,6 +123,7 @@ impl DiodeDev {
         DiodeDev {
             vcrit: p.vcrit(),
             qk,
+            last_i: [0.0; 2],
             p,
             t: Terms::new([anode, cathode], slot),
             v_old: 0.0,
@@ -179,6 +181,7 @@ pub struct BjtDev {
     pub p: BjtParams,
     t: Terms<3>,
     qk: usize,
+    last_i: [f64; 3],
     vbe_old: f64,
     vbc_old: f64,
     prev: BjtEval,
@@ -188,6 +191,7 @@ impl BjtDev {
     pub fn new(p: BjtParams, c: Idx, b: Idx, e: Idx, qk: usize, slot: SlotFn) -> Self {
         BjtDev {
             qk,
+            last_i: [0.0; 3],
             p,
             t: Terms::new([c, b, e], slot),
             vbe_old: 0.0,
@@ -271,6 +275,7 @@ impl BjtDev {
         }
         let vb0 = pol * vbe;
         let v0 = [vb0 - pol * vbc, vb0, 0.0];
+        self.last_i = i0;
         self.t.stamp(&g, &i0, &v0, a, rhs);
         out
     }
@@ -281,6 +286,7 @@ pub struct MosDev {
     /// Drain, gate, source, bulk.
     t: Terms<4>,
     qk: usize,
+    last_i: [f64; 4],
     vcrit: f64,
     vgs_old: f64,
     vds_old: f64,
@@ -295,6 +301,7 @@ impl MosDev {
     pub fn new(p: MosParams, d: Idx, g: Idx, s: Idx, b: Idx, qk: usize, slot: SlotFn) -> Self {
         MosDev {
             qk,
+            last_i: [0.0; 4],
             vcrit: vcrit(VT, p.is),
             p,
             t: Terms::new([d, g, s, b], slot),
@@ -461,6 +468,7 @@ impl MosDev {
                 g[o][1] -= gc;
             }
         }
+        self.last_i = i0;
         self.t.stamp(&g, &i0, &v0, a, rhs);
         out
     }
@@ -473,6 +481,16 @@ pub enum Nonlinear {
 }
 
 impl Nonlinear {
+    /// Current into the first terminal (anode, collector or drain) at the
+    /// last load, including the displacement current of the device charges.
+    pub fn main_current(&self) -> f64 {
+        match self {
+            Nonlinear::Diode(d) => d.last_i[0],
+            Nonlinear::Bjt(d) => d.last_i[0],
+            Nonlinear::Mos(d) => d.last_i[0],
+        }
+    }
+
     /// Sets the stored junction voltages from `x` so the first Newton
     /// iteration of a `uic` run starts exactly at the initial conditions.
     pub fn seed(&mut self, x: &[f64], gmin: f64) {

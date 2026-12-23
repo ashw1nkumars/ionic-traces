@@ -5,11 +5,22 @@ use std::path::Path;
 
 #[test]
 fn circuits_match_ngspice() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../verification/circuits");
+    check("verification/circuits", 50, 150);
+}
+
+#[test]
+fn shipped_examples_match_ngspice() {
+    check("examples", 8, 30);
+}
+
+fn check(dir: &str, min_cases: usize, min_vectors: usize) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(dir);
     let cases = verify_dir(&dir).expect("read circuits");
     let vectors: usize = cases.iter().map(|c| c.comparison.vectors.len()).sum();
     assert!(
-        cases.len() >= 28 && vectors >= 100,
+        cases.len() >= min_cases && vectors >= min_vectors,
         "{} cases, {vectors} vectors",
         cases.len()
     );

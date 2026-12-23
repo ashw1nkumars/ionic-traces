@@ -181,6 +181,9 @@ pub struct TranRun {
     pub t: f64,
     h: f64,
     pub x: Vec<f64>,
+    x_new: Vec<f64>,
+    /// Time tolerance for landing on breakpoints and the end of a step.
+    eps: f64,
     tstop: f64,
     hmax: f64,
     hmin: f64,
@@ -788,6 +791,51 @@ impl System {
         Ok(x)
     }
 
+    /// Current through every element, in netlist order, at solution `x` and
+    /// time `t`: from the positive to the negative terminal for two-terminal
+    /// parts, into the collector for a BJT and into the drain for a MOSFET.
+    /// Semiconductor and capacitor currents come from the last transient load.
+    pub fn element_currents(&self, x: &[f64], t: f64, out: &mut Vec<f64>) {
+        out.clear();
+        let v = |id: NodeId| self.layout.node(id).map_or(0.0, |i| x[i]);
+        let (mut ci, mut li, mut ni) = (0, 0, 0);
+        for e in &self.circuit.elements {
+            let i = match &e.kind {
+                ElementKind::Resistor { a, b, r } => (v(*a) - v(*b)) / r,
+                ElementKind::Capacitor { .. } => {
+                    let k = self.caps[ci].qk;
+                    ci += 1;
+                    self.charges.i_now[k]
+                }
+                ElementKind::Inductor { .. } => {
+                    li += 1;
+                    x[self.inds[li - 1].br]
+                }
+                ElementKind::VoltageSource { .. }
+                | ElementKind::Vcvs { .. }
+                | ElementKind::Ccvs { .. } => self.layout.branch(&e.name).map_or(0.0, |b| x[b]),
+                ElementKind::CurrentSource { .. } => {
+                    let s = self.sources.iter().find(|s| s.name == e.name);
+                    s.map_or(0.0, |s| {
+                        s.dc_override
+                            .unwrap_or_else(|| s.src.value_at(t, self.defaults))
+                    })
+                }
+                ElementKind::Vccs { cp, cn, gm, .. } => gm * (v(*cp) - v(*cn)),
+                ElementKind::Cccs { ctrl, gain, .. } => {
+                    gain * self.layout.branch(ctrl).map_or(0.0, |b| x[b])
+                }
+                ElementKind::Diode { .. }
+                | ElementKind::Bjt { .. }
+                | ElementKind::Mosfet { .. } => {
+                    ni += 1;
+                    self.nonlinear[ni - 1].main_current()
+                }
+            };
+            out.push(i);
+        }
+    }
+
     /// Names of the output vectors: node voltages then branch currents.
     pub fn output_names(&self) -> Vec<String> {
         let mut out: Vec<String> = self
@@ -861,16 +909,9 @@ impl System {
         self.charges.i_prev.fill(0.0);
     }
 
-    /// Prepares a transient run: operating point (or initial conditions with
-    /// `uic`) and the integration history.
-    pub fn tran_start(
-        &mut self,
-        tstep: f64,
-        tstop: f64,
-        tmax: Option<f64>,
-        uic: bool,
-    ) -> Result<TranRun, SimError> {
-        self.defaults = TimeDefaults { tstep, tstop };
+    /// Initial state of a transient: operating point (or the initial
+    /// conditions with `uic`) and the integration history.
+    fn tran_init(&mut self, uic: bool) -> Result<Vec<f64>, SimError> {
         let n = self.size();
         let mut x = vec![0.0; n];
         if uic {
@@ -902,15 +943,19 @@ impl System {
                 }
             }
         }
-        let hmax = tmax.unwrap_or(tstep).min(tstop / 50.0).max(tstop * 1e-9);
-        let h_init = (tstop / 100.0).min(tstep) / 10.0;
-        Ok(TranRun {
+        Ok(x)
+    }
+
+    fn make_run(&self, x: Vec<f64>, tstop: f64, hmax: f64, hmin: f64, h_init: f64) -> TranRun {
+        TranRun {
             t: 0.0,
             h: h_init,
+            x_new: x.clone(),
             x,
+            eps: 1e-12 * tstop.min(1e3 * hmax).max(1e-30),
             tstop,
             hmax,
-            hmin: tstop * 1e-13,
+            hmin,
             h_init,
             hist: 1,
             delta: [0.0; 4],
@@ -919,7 +964,33 @@ impl System {
             force_be: true,
             steps: 0,
             rejected: 0,
-        })
+        }
+    }
+
+    /// Prepares a transient run for a `.tran tstep tstop [tmax]` request.
+    pub fn tran_start(
+        &mut self,
+        tstep: f64,
+        tstop: f64,
+        tmax: Option<f64>,
+        uic: bool,
+    ) -> Result<TranRun, SimError> {
+        self.defaults = TimeDefaults { tstep, tstop };
+        let x = self.tran_init(uic)?;
+        let hmax = tmax.unwrap_or(tstep).min(tstop / 50.0).max(tstop * 1e-9);
+        let h_init = (tstop / 100.0).min(tstep) / 10.0;
+        Ok(self.make_run(x, tstop, hmax, tstop * 1e-13, h_init))
+    }
+
+    /// Prepares an open-ended run for live stepping: steps never exceed
+    /// `hmax` and there is no stop time.
+    pub fn tran_start_live(&mut self, hmax: f64, uic: bool) -> Result<TranRun, SimError> {
+        self.defaults = TimeDefaults {
+            tstep: hmax,
+            tstop: 1.0,
+        };
+        let x = self.tran_init(uic)?;
+        Ok(self.make_run(x, f64::INFINITY, hmax, hmax * 1e-9, hmax / 10.0))
     }
 
     /// Distance to the next waveform corner after `t`.
@@ -935,19 +1006,21 @@ impl System {
     pub fn tran_step(&mut self, run: &mut TranRun, t_limit: f64) -> Result<(), SimError> {
         let (reltol, abstol) = (self.circuit.options.reltol, self.circuit.options.abstol);
         let limit = t_limit.min(run.tstop);
-        let mut x_new = run.x.clone();
+        // A step that would stop a sliver short of a breakpoint or the limit
+        // is stretched to reach it; the sliver step itself would be ill-conditioned.
+        let sliver = run.eps.max(1e-6 * run.hmax);
         loop {
             let mut h = run.h.min(run.hmax).min(limit - run.t);
             let mut at_bp = false;
             let mut t_end = run.t + h;
             if let Some(bp) = self.next_breakpoint(run.t) {
-                if t_end >= bp - 1e-12 * run.tstop.max(1e-30) {
+                if t_end >= bp - sliver {
                     h = bp - run.t;
                     t_end = bp;
                     at_bp = true;
                 }
             }
-            if t_end >= limit - 1e-12 * run.tstop {
+            if t_end >= limit - sliver {
                 h = limit - run.t;
                 t_end = limit;
                 at_bp = false;
@@ -975,7 +1048,7 @@ impl System {
                     b: 1.0,
                 }
             };
-            x_new.copy_from_slice(&run.x);
+            run.x_new.copy_from_slice(&run.x);
             let cfg = NewtonCfg {
                 init: false,
                 max_iter: 20,
@@ -983,7 +1056,7 @@ impl System {
                 tran: Some(tc),
                 ..self.base_cfg()
             };
-            if self.newton(&mut x_new, cfg).is_err() {
+            if self.newton(&mut run.x_new, cfg).is_err() {
                 run.rejected += 1;
                 run.h = h / 8.0;
                 if run.h < run.hmin {
@@ -1044,7 +1117,7 @@ impl System {
             run.q1.copy_from_slice(&self.charges.q_prev);
             self.charges.q_prev.copy_from_slice(&self.charges.q_now);
             self.charges.i_prev.copy_from_slice(&self.charges.i_now);
-            run.x.copy_from_slice(&x_new);
+            run.x.copy_from_slice(&run.x_new);
             run.t = t_end;
             run.steps += 1;
             run.hist += 1;
