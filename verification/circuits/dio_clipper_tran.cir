@@ -1,0 +1,11 @@
+Biased clipper on a sine wave
+V1 in 0 SIN(0 6 1k)
+R1 in out 1k
+D1 out b dmod
+Vb b 0 DC 2
+D2 c out dmod
+Vc c 0 DC -2
+RL out 0 10k
+.model dmod D(IS=1e-14 N=1.05 CJO=1p)
+.tran 5u 3m
+.end

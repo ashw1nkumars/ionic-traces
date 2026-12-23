@@ -1,0 +1,7 @@
+Series RLC step response, underdamped
+V1 in 0 PULSE(0 5 10u 100n 100n 1 2)
+R1 in a 20
+L1 a b 1m
+C1 b 0 100n
+.tran 0.2u 400u
+.end

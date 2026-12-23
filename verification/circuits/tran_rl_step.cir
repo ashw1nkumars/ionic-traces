@@ -1,0 +1,6 @@
+RL current rise after a step
+V1 in 0 PULSE(0 10 50u 1u 1u 1 2)
+R1 in a 100
+L1 a 0 10m
+.tran 2u 1m
+.end
