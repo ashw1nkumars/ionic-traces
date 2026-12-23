@@ -1,6 +1,8 @@
 //! Runs a directory of netlists through ionic and ngspice.
 
-use crate::compare::{compare, Comparison};
+use crate::compare::{
+    compare, compare_oscillators, Comparison, OscSpec, OSC_AMP_TOL, OSC_FREQ_TOL,
+};
 use crate::ngspice;
 use it_core::analysis;
 use it_core::circuit::Analysis;
@@ -20,6 +22,27 @@ impl Case {
     pub fn pass(&self) -> bool {
         self.comparison.pass()
     }
+}
+
+/// Reads `* verify: osc <vector> [freq_tol [amp_tol]]` comment lines. They are
+/// plain SPICE comments, so ngspice ignores them.
+pub fn oscillator_specs(text: &str) -> Vec<OscSpec> {
+    text.lines()
+        .filter_map(|l| {
+            let rest = l.trim().strip_prefix('*')?.trim().strip_prefix("verify:")?;
+            let mut w = rest.split_whitespace();
+            if w.next()? != "osc" {
+                return None;
+            }
+            let vector = w.next()?.to_ascii_lowercase();
+            let num = |x: Option<&str>, d: f64| x.and_then(|s| s.parse().ok()).unwrap_or(d);
+            Some(OscSpec {
+                vector,
+                freq_tol: num(w.next(), OSC_FREQ_TOL),
+                amp_tol: num(w.next(), OSC_AMP_TOL),
+            })
+        })
+        .collect()
 }
 
 pub fn kind_of(a: &Analysis) -> Kind {
@@ -72,6 +95,7 @@ pub fn verify_file(path: &Path) -> Vec<Case> {
         Ok(c) => c,
         Err(e) => return fail(format!("parse error: {e}")),
     };
+    let osc = oscillator_specs(&text);
     if circuit.analyses.is_empty() {
         return fail("netlist has no analysis card".to_string());
     }
@@ -80,10 +104,23 @@ pub fn verify_file(path: &Path) -> Vec<Case> {
         .iter()
         .map(|a| {
             let kind = kind_of(a);
-            let comparison = match (ngspice::run(&text, a), analysis::run_internal(&circuit, a)) {
-                (Ok(reference), Ok(ours)) => compare(&reference, &ours),
-                (Err(e), _) => Comparison::failure(format!("ngspice: {e}")),
-                (_, Err(e)) => Comparison::failure(format!("ionic: {e}")),
+            let comparison = match ngspice::run(&text, a) {
+                Err(e) => Comparison::failure(format!("ngspice: {e}")),
+                Ok(reference) => {
+                    // AC is compared on ngspice's own frequency points so the
+                    // sweep-grid convention cannot hide or cause a mismatch.
+                    let ours = match a {
+                        Analysis::Ac { .. } => analysis::run_ac_at(&circuit, &reference.axis),
+                        _ => analysis::run_internal(&circuit, a),
+                    };
+                    match ours {
+                        Ok(ours) if kind == Kind::Tran && !osc.is_empty() => {
+                            compare_oscillators(&reference, &ours, &osc)
+                        }
+                        Ok(ours) => compare(&reference, &ours),
+                        Err(e) => Comparison::failure(format!("ionic: {e}")),
+                    }
+                }
             };
             Case {
                 circuit: name.clone(),
@@ -101,4 +138,20 @@ pub fn verify_dir(dir: &Path) -> Result<Vec<Case>, String> {
         cases.extend(verify_file(&f));
     }
     Ok(cases)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oscillator_directives_are_read_from_comments() {
+        let text = "t\n* verify: osc V(out) 0.03\n* a normal comment\nR1 a 0 1\n* verify: osc v(b) 0.01 0.1\n";
+        let s = oscillator_specs(text);
+        assert_eq!(s.len(), 2);
+        assert_eq!(s[0].vector, "v(out)");
+        assert_eq!(s[0].freq_tol, 0.03);
+        assert_eq!(s[0].amp_tol, OSC_AMP_TOL);
+        assert_eq!(s[1].amp_tol, 0.1);
+    }
 }

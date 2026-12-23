@@ -218,6 +218,98 @@ fn compare_ac(rt: &Table, ot: &Table, r: &Series, o: &Series) -> Result<VectorRe
     })
 }
 
+/// Oscillators are compared by frequency and peak-to-peak amplitude, not
+/// point by point: a tiny frequency difference between two correct simulators
+/// accumulates into a large phase error after many cycles, so the waveforms
+/// cannot match sample for sample even though both are right.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OscSpec {
+    pub vector: String,
+    pub freq_tol: f64,
+    pub amp_tol: f64,
+}
+
+pub const OSC_FREQ_TOL: f64 = 0.02;
+pub const OSC_AMP_TOL: f64 = 0.05;
+
+struct OscMetrics {
+    freq: f64,
+    vpp: f64,
+    cycles: usize,
+}
+
+/// Measures the second half of the run, after start-up. The amplitude is the
+/// 5th to 95th percentile spread so ringing spikes at the edges do not count,
+/// and cycles are counted with a Schmitt trigger at 30% and 70% of that range.
+fn oscillation(t: &[f64], v: &[f64]) -> Option<OscMetrics> {
+    let t_end = *t.last()?;
+    let from = t.iter().position(|x| *x >= 0.5 * t_end)?;
+    let (t, v) = (&t[from..], &v[from..]);
+    let mut sorted = v.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let pick = |q: f64| sorted[((sorted.len() - 1) as f64 * q) as usize];
+    let (lo, hi) = (pick(0.05), pick(0.95));
+    if hi - lo < 1e-6 {
+        return None;
+    }
+    let (low, high) = (lo + 0.3 * (hi - lo), lo + 0.7 * (hi - lo));
+    let mut armed = v[0] < high;
+    let mut crossings = Vec::new();
+    for k in 1..v.len() {
+        if armed && v[k] >= high && v[k - 1] < high {
+            let f = (high - v[k - 1]) / (v[k] - v[k - 1]);
+            crossings.push(t[k - 1] + f * (t[k] - t[k - 1]));
+            armed = false;
+        } else if !armed && v[k] <= low {
+            armed = true;
+        }
+    }
+    if crossings.len() < 3 {
+        return None;
+    }
+    let cycles = crossings.len() - 1;
+    let period = (crossings[cycles] - crossings[0]) / cycles as f64;
+    Some(OscMetrics {
+        freq: 1.0 / period,
+        vpp: hi - lo,
+        cycles,
+    })
+}
+
+pub fn compare_oscillators(reference: &Table, ours: &Table, specs: &[OscSpec]) -> Comparison {
+    let mut out = Comparison::default();
+    for spec in specs {
+        let (Some(r), Some(o)) = (reference.get(&spec.vector), ours.get(&spec.vector)) else {
+            out.missing.push(spec.vector.clone());
+            continue;
+        };
+        let (Some(mr), Some(mo)) = (
+            oscillation(&reference.axis, &r.re),
+            oscillation(&ours.axis, &o.re),
+        ) else {
+            return Comparison::failure(format!("{}: no steady oscillation found", spec.vector));
+        };
+        let df = (mo.freq - mr.freq).abs() / mr.freq;
+        let da = (mo.vpp - mr.vpp).abs() / mr.vpp;
+        out.vectors.push(VectorResult {
+            name: spec.vector.clone(),
+            points: mr.cycles.min(mo.cycles),
+            worst_ratio: (df / spec.freq_tol).max(da / spec.amp_tol),
+            worst_at: 0.0,
+            note: format!(
+                "frequency {:.4e} Hz vs {:.4e} Hz ({:.2}%), amplitude {:.4} V vs {:.4} V ({:.2}%)",
+                mr.freq,
+                mo.freq,
+                100.0 * df,
+                mr.vpp,
+                mo.vpp,
+                100.0 * da
+            ),
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,5 +379,47 @@ mod tests {
         let c = table(Kind::Ac, vec![1.0], "v(o)", vec![0.98], vec![0.0]);
         let d = table(Kind::Ac, vec![1.0], "v(o)", vec![1.0], vec![0.0]);
         assert!(!compare(&c, &d).pass(), "0.175 dB off");
+    }
+
+    fn sine(f: f64, amp: f64, phase: f64, n: usize, tend: f64) -> Table {
+        let axis: Vec<f64> = (0..n).map(|k| tend * k as f64 / (n - 1) as f64).collect();
+        let re = axis
+            .iter()
+            .map(|t| amp * (2.0 * std::f64::consts::PI * f * t + phase).sin())
+            .collect();
+        Table {
+            kind: Kind::Tran,
+            axis_name: "time".into(),
+            axis,
+            series: vec![Series {
+                name: "v(o)".into(),
+                re,
+                im: vec![],
+            }],
+        }
+    }
+
+    #[test]
+    fn oscillators_compare_frequency_and_amplitude_not_phase() {
+        let spec = OscSpec {
+            vector: "v(o)".into(),
+            freq_tol: OSC_FREQ_TOL,
+            amp_tol: OSC_AMP_TOL,
+        };
+        let a = sine(1e6, 1.0, 0.0, 4001, 2e-5);
+        let shifted = sine(1.004e6, 1.01, 2.0, 3001, 2e-5);
+        let c = compare_oscillators(&a, &shifted, std::slice::from_ref(&spec));
+        assert!(c.pass(), "{:?}", c.vectors);
+        let off = sine(1.05e6, 1.0, 0.0, 4001, 2e-5);
+        assert!(!compare_oscillators(&a, &off, std::slice::from_ref(&spec)).pass());
+        let dead = Table {
+            series: vec![Series {
+                name: "v(o)".into(),
+                re: vec![0.0; 4001],
+                im: vec![],
+            }],
+            ..a.clone()
+        };
+        assert!(!compare_oscillators(&a, &dead, &[spec]).pass());
     }
 }
