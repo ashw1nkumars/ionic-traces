@@ -79,7 +79,17 @@ impl Sim {
     }
 
     pub fn element_currents(&mut self) -> Vec<f64> {
-        self.core.live.element_currents().to_vec()
+        self.core.live.element_currents()
+    }
+
+    /// Start of each element's terminals in `pin_currents`, plus the total.
+    pub fn pin_offsets(&self) -> Vec<u32> {
+        self.core.live.pin_offsets().to_vec()
+    }
+
+    /// Current into every terminal of every element.
+    pub fn pin_currents(&mut self) -> Vec<f64> {
+        self.core.live.pin_currents().to_vec()
     }
 
     /// Copies the node voltages into `buf` without allocating.
@@ -89,9 +99,9 @@ impl Sim {
         buf[..n].copy_from_slice(&v[..n]);
     }
 
-    /// Copies the element currents into `buf` without allocating.
-    pub fn copy_element_currents(&mut self, buf: &mut [f64]) {
-        let c = self.core.live.element_currents();
+    /// Copies the terminal currents into `buf` without allocating.
+    pub fn copy_pin_currents(&mut self, buf: &mut [f64]) {
+        let c = self.core.live.pin_currents();
         let n = c.len().min(buf.len());
         buf[..n].copy_from_slice(&c[..n]);
     }

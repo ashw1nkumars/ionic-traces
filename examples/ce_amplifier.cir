@@ -1,6 +1,6 @@
 Common-emitter amplifier
 Vcc vcc 0 DC 12
-Vin in 0 SIN(0 0.02 5k)
+Vin in 0 SIN(0 0.02 5k) AC 1
 Cin in b 10u
 R1 vcc b 47k
 R2 b 0 10k
@@ -12,4 +12,5 @@ Cout c out 10u
 RL out 0 10k
 .model qn NPN(IS=2e-15 BF=150 BR=3 VAF=80 CJE=5p CJC=3p TF=0.3n)
 .tran 2u 1m
+.ac dec 20 10 100meg
 .end
