@@ -117,6 +117,7 @@ export class Editor {
     canvas.addEventListener('pointercancel', (e) => this.onUp(e));
     canvas.addEventListener('pointerleave', () => {
       this.cursor = null;
+      this.hover = {};
       this.hooks.onCursor(null);
       this.render();
     });
@@ -154,6 +155,16 @@ export class Editor {
 
   get zoom(): number {
     return this.scale;
+  }
+
+  /** The part or wire under the pointer, for the live readout. */
+  get hovered(): { part?: string; wire?: string } {
+    return this.hover;
+  }
+
+  /** Pointer position in grid units, or null when it is off the canvas. */
+  get cursorWorld(): Pt | null {
+    return this.cursor;
   }
 
   /** Replaces the document and forgets undo history. */
@@ -337,10 +348,12 @@ export class Editor {
       const x1 = Math.max(...xs) + 3;
       const y0 = Math.min(...ys) - 3;
       const y1 = Math.max(...ys) + 3;
-      const s = Math.min(this.width / (x1 - x0), this.height / (y1 - y0));
+      // Keep the top clear for the voltage legend that the live view draws.
+      const top = this.height > 360 ? 64 : 0;
+      const s = Math.min(this.width / (x1 - x0), (this.height - top) / (y1 - y0));
       this.scale = Math.max(MIN_SCALE, Math.min(32, s));
       this.ox = (this.width - (x1 - x0) * this.scale) / 2 - x0 * this.scale;
-      this.oy = (this.height - (y1 - y0) * this.scale) / 2 - y0 * this.scale;
+      this.oy = top + (this.height - top - (y1 - y0) * this.scale) / 2 - y0 * this.scale;
     }
     this.hooks.onView(this.scale);
     this.render();
@@ -655,7 +668,8 @@ export class Editor {
     const a = this.worldToScreen(w.a);
     const b = this.worldToScreen(w.b);
     ctx.strokeStyle = selected || hovered ? t.accent : (this.wireColor?.(w) ?? t.wire);
-    ctx.lineWidth = selected ? 2 : 1.5;
+    const live = this.wireColor !== null && this.wireColor(w) !== null;
+    ctx.lineWidth = selected || live ? 2 : 1.5;
     ctx.beginPath();
     ctx.moveTo(a.x, a.y);
     ctx.lineTo(b.x, b.y);
@@ -742,12 +756,18 @@ export class Editor {
     if (part.kind === 'LABEL') {
       const s = this.worldToScreen(part.pos);
       ctx.fillStyle = ghost ? color : t.text;
-      ctx.textAlign = 'left';
-      ctx.fillText(part.props['text'] ?? '', s.x + 0.75 * this.scale, s.y);
+      // Turned half way round, the label reads to the left of its pin.
+      const left = part.rot === 2;
+      ctx.textAlign = left ? 'right' : 'left';
+      ctx.fillText(part.props['text'] ?? '', s.x + (left ? -0.75 : 0.75) * this.scale, s.y);
       return;
     }
     if (part.kind === 'GND') return;
-    const { name, value } = describePart(part);
+    // Zoomed far out there is no room for text: names first, then nothing.
+    if (this.scale < 9) return;
+    const detail = describePart(part);
+    const name = detail.name;
+    const value = this.scale < 14 ? '' : detail.value;
     const pins = worldPins(part);
     const xs = pins.map((p) => p.x);
     const ys = pins.map((p) => p.y);

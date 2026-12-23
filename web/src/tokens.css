@@ -50,8 +50,9 @@
   --tool: 36px;
   --topbar-h: 48px;
   --status-h: 32px;
-  --rail-w: 60px;
+  --rail-w: 84px;
   --inspector-w: 300px;
+  --dock-h: 256px;
 
   --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
   --dur-1: 140ms;

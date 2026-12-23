@@ -10,6 +10,8 @@ import { clear, download, h } from './ui/dom';
 import { Editor, type Tool } from './ui/editor';
 import { icon } from './ui/icons';
 import { Inspector } from './ui/inspector';
+import { Dock } from './ui/dock';
+import { LiveView } from './live/view';
 import { buildPalette, toolForKey } from './ui/palette';
 
 const STORAGE_KEY = 'ionic-traces:schematic';
@@ -28,6 +30,7 @@ const statusRoot = byId('status');
 const hud = byId('hud');
 const empty = byId('empty');
 const toastEl = byId('toast');
+const dockRoot = byId('dock');
 
 let toastTimer = 0;
 function toast(message: string): void {
@@ -50,7 +53,7 @@ statusRoot.append(selText, warnText, cursorText, zoomText);
 // ---------------------------------------------------------------- editor
 
 let setPaletteTool: (t: Tool) => void = () => undefined;
-const refs: { inspector: Inspector | null } = { inspector: null };
+const refs: { inspector: Inspector | null; live: LiveView | null } = { inspector: null, live: null };
 
 function refreshEmpty(doc: Doc): void {
   const isEmpty = doc.parts.length === 0 && doc.wires.length === 0;
@@ -77,6 +80,7 @@ const editor = new Editor(canvas, {
   onChange(doc) {
     refreshEmpty(doc);
     refs.inspector?.docChanged();
+    refs.live?.docChanged(doc);
     undoBtn.disabled = !editor.canUndo;
     redoBtn.disabled = !editor.canRedo;
     window.clearTimeout(saveTimer);
@@ -111,6 +115,13 @@ refs.inspector = new Inspector(inspectorRoot, editor, () => fileButtons('row onl
 });
 setPaletteTool = buildPalette(paletteRoot, editor);
 
+const dock = new Dock(dockRoot, {
+  onPause: (paused) => refs.live?.setPaused(paused),
+  onSpeed: (scale) => refs.live?.setSpeed(scale),
+  onRun: () => refs.live?.runAnalysis(),
+});
+refs.live = new LiveView(editor, dock, { toast, analysisShown: () => undefined });
+
 // ---------------------------------------------------------------- top bar
 
 function iconButton(name: string, label: string, run: () => void, extra = ''): HTMLButtonElement {
@@ -134,6 +145,7 @@ fileInput.addEventListener('change', async () => {
 
 function openText(text: string, name: string): void {
   const { doc, warnings } = loadText(text);
+  refs.live?.newCircuit();
   editor.load(doc);
   toast(warnings.length === 0 ? `opened ${name}` : `opened ${name} with ${warnings.length} notes: ${warnings[0] ?? ''}`);
 }
@@ -148,7 +160,11 @@ for (const ex of EXAMPLES) examples.appendChild(h('option', { value: ex.id }, ex
 examples.addEventListener('change', () => {
   const ex = EXAMPLES.find((e) => e.id === examples.value);
   examples.value = '';
-  if (ex !== undefined) editor.load(ex.build());
+  if (ex !== undefined) {
+    refs.live?.newCircuit();
+    dock.show('scope');
+    editor.load(ex.build());
+  }
 });
 
 function fileButtons(cls: string): HTMLElement {
@@ -230,6 +246,8 @@ window.addEventListener('keydown', (e) => {
   } else if (e.key === ' ' && target?.tagName !== 'BUTTON') {
     e.preventDefault();
     editor.rotateSelected();
+  } else if (e.key.toLowerCase() === 'r' && !e.shiftKey) {
+    refs.live?.runAnalysis();
   } else if (e.key === 'Home') {
     editor.fit();
   } else if (e.key === '+' || e.key === '=') {
@@ -254,6 +272,7 @@ function start(): void {
   } catch {
     doc = null;
   }
+  refs.live?.newCircuit();
   editor.load(doc ?? (EXAMPLES[0]?.build() as Doc));
   setPaletteTool({ kind: 'select' });
   clear(selText);
