@@ -21,6 +21,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install ngspice
         run: sudo apt-get update && sudo apt-get install -y ngspice
+      - name: Install wasm-bindgen CLI
+        run: command -v wasm-bindgen >/dev/null && wasm-bindgen --version | grep -q 0.2.130 || cargo install wasm-bindgen-cli --version 0.2.130 --locked
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
@@ -30,3 +32,7 @@ jobs:
         with:
           name: verification-report
           path: ${{ runner.temp }}/REPORT.md
+      - name: Build wasm and run the Node smoke test
+        run: |
+          scripts/build-wasm.sh nodejs "$RUNNER_TEMP/pkg"
+          node crates/it-wasm/tests/smoke.mjs "$RUNNER_TEMP/pkg/it_wasm.js"
