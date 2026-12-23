@@ -71,6 +71,10 @@ impl Live {
         self.hmax
     }
 
+    pub fn lu_stats(&self) -> crate::lu::LuStats {
+        self.sys.lu_stats()
+    }
+
     /// Internal steps taken and steps rejected so far.
     pub fn counters(&self) -> (usize, usize) {
         (self.run.steps, self.run.rejected)

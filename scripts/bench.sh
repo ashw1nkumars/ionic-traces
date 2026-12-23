@@ -13,7 +13,7 @@ cpu="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || grep -m1 'model name' /
 {
   echo "# Benchmarks"
   echo
-  echo "Simulated time advanced per second of wall-clock time while stepping a circuit live (open-ended transient, no output). Higher is faster; the interactive editor needs 1 s per second to run in real time."
+  echo "Simulated time advanced per second of wall-clock time while stepping a circuit live (open-ended transient, no output). Higher is faster; the interactive editor needs 1 s per second to run in real time. The last column counts sparse LU factorizations during the timed run: full (new pivot order), numeric (pivot order reused) and re-pivot (a numeric refactor rejected for a small pivot, then redone in full)."
   echo
   echo "Measured with \`scripts/bench.sh $secs\` on: $cpu, $(rustc --version), node $(node --version). Each circuit is warmed up for 0.2 s, then timed for $secs s. Numbers depend on the machine; rerun the script to reproduce."
   echo

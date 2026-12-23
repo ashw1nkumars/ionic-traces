@@ -106,8 +106,8 @@ fn bench(args: &[String]) -> Result<u8, String> {
             files.push(PathBuf::from(a));
         }
     }
-    println!("| circuit | simulated time per wall second | internal steps per second |");
-    println!("|---|---|---|");
+    println!("| circuit | simulated time per wall second | internal steps per second | LU full / numeric / re-pivot |");
+    println!("|---|---|---|---|");
     for f in files {
         let text = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
         let name = f
@@ -121,7 +121,7 @@ fn bench(args: &[String]) -> Result<u8, String> {
             sim.advance(chunk, usize::MAX)
                 .map_err(|e| format!("{name}: {e}"))?;
         }
-        let (t0, s0) = (sim.time(), sim.counters().0);
+        let (t0, s0, l0) = (sim.time(), sim.counters().0, sim.lu_stats());
         let start = std::time::Instant::now();
         while start.elapsed().as_secs_f64() < seconds {
             sim.advance(chunk, usize::MAX)
@@ -130,7 +130,14 @@ fn bench(args: &[String]) -> Result<u8, String> {
         let wall = start.elapsed().as_secs_f64();
         let rate = (sim.time() - t0) / wall;
         let steps = (sim.counters().0 - s0) as f64 / wall;
-        println!("| {name} | {} | {steps:.3e} |", engineering_seconds(rate));
+        let l1 = sim.lu_stats();
+        println!(
+            "| {name} | {} | {steps:.3e} | {} / {} / {} |",
+            engineering_seconds(rate),
+            l1.full - l0.full,
+            l1.refactor - l0.refactor,
+            l1.repivot - l0.repivot
+        );
     }
     Ok(0)
 }
