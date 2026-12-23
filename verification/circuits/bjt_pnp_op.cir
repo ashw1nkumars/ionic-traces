@@ -1,0 +1,9 @@
+PNP emitter follower bias point
+Vcc vcc 0 DC 9
+R1 b 0 33k
+R2 vcc b 56k
+Q1 0 b e qp
+Re vcc e 2.2k
+.model qp PNP(IS=3e-15 BF=90 BR=2 VAF=45)
+.op
+.end

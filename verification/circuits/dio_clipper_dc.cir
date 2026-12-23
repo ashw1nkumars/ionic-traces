@@ -1,0 +1,10 @@
+Series-resistor diode clipper transfer curve
+V1 in 0 DC 0
+R1 in out 1k
+D1 out 0 dmod
+D2 0 out dmod
+V2 bias 0 DC 1.5
+R2 bias out 10k
+.model dmod D(IS=1e-14 N=1.2)
+.dc V1 -6 6 0.1
+.end

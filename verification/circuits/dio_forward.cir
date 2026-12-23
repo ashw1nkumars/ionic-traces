@@ -1,0 +1,7 @@
+Diode forward bias with a series resistor
+V1 in 0 DC 5
+R1 in a 1k
+D1 a 0 dmod
+.model dmod D(IS=2.5e-14 N=1.2)
+.op
+.end

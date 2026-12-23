@@ -1,0 +1,7 @@
+Diode I-V sweep through a small resistor
+V1 in 0 DC 0
+R1 in a 10
+D1 a 0 dmod
+.model dmod D(IS=1e-14 N=1 RS=2)
+.dc V1 -2 1.5 0.025
+.end

@@ -1,0 +1,7 @@
+BJT output characteristic with Early effect
+Ib 0 b 20u
+Vce c 0 DC 0
+Q1 c b 0 qn
+.model qn NPN(IS=1e-15 BF=200 BR=2 VAF=60)
+.dc Vce 0 10 0.1
+.end
