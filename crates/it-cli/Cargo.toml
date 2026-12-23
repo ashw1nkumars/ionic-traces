@@ -12,3 +12,4 @@ path = "src/main.rs"
 
 [dependencies]
 it-core = { path = "../it-core" }
+it-verify = { path = "../it-verify" }
