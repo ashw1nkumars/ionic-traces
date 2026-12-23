@@ -1,0 +1,10 @@
+.workspaces/
+.DS_Store
+target/
+node_modules/
+dist/
+.venv/
+__pycache__/
+data/
+runs/
+.env
