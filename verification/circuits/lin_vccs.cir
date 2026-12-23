@@ -1,0 +1,9 @@
+Voltage-controlled current source (transconductor)
+V1 in 0 DC 0.8
+R1 in 0 10k
+G1 0 out in 0 2m
+RL out 0 3.3k
+G2 out2 0 out 0 1m
+RL2 out2 0 1k
+.op
+.end

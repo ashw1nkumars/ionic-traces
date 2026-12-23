@@ -1,0 +1,14 @@
+Nested subcircuits
+.subckt half in out
+R1 in mid 1k
+R2 mid out 1k
+.ends
+.subckt chain in out
+X1 in m half
+X2 m out half
+.ends
+V1 a 0 DC 8
+X9 a b chain
+R1 b 0 2k
+.op
+.end

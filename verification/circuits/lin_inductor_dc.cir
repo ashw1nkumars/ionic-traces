@@ -1,0 +1,10 @@
+Inductor is a short and capacitor an open at DC
+V1 a 0 DC 5
+R1 a b 100
+L1 b c 10m
+R2 c 0 220
+C1 c d 1u
+R3 d 0 1k
+C2 c 0 10n
+.op
+.end

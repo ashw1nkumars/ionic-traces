@@ -1,0 +1,9 @@
+Voltage-controlled voltage source amplifier
+V1 in 0 DC 0.25
+R1 in 0 10k
+E1 out 0 in 0 12
+RL out 0 1k
+E2 out2 0 out in -0.5
+RL2 out2 0 2k
+.op
+.end

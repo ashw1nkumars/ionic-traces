@@ -1,0 +1,16 @@
+Four-bit R-2R ladder DAC
+V0 b0 0 DC 5
+V1 b1 0 DC 0
+V2 b2 0 DC 5
+V3 b3 0 DC 5
+R0 b0 n0 20k
+R1 b1 n1 20k
+R2 b2 n2 20k
+R3 b3 n3 20k
+Rs0 n0 n1 10k
+Rs1 n1 n2 10k
+Rs2 n2 n3 10k
+Rt n0 0 20k
+Rout n3 0 100k
+.op
+.end

@@ -1,0 +1,8 @@
+Current-controlled voltage source (transresistance)
+V1 a 0 DC 4
+Vs a b 0
+R1 b 0 1k
+H1 out 0 Vs 2k
+RL out 0 4.7k
+.op
+.end

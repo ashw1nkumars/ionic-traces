@@ -1,0 +1,14 @@
+Five-section resistor ladder
+V1 n0 0 DC 12
+R1 n0 n1 100
+R2 n1 0 470
+R3 n1 n2 220
+R4 n2 0 680
+R5 n2 n3 330
+R6 n3 0 1k
+R7 n3 n4 47
+R8 n4 0 2.2k
+R9 n4 n5 1k
+R10 n5 0 1k
+.op
+.end
