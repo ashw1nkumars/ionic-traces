@@ -82,9 +82,9 @@ impl Waveform {
         }
     }
 
-    /// Times where the waveform has a corner, for step-size breakpoints.
-    pub fn breakpoints(&self, tstop: f64, d: TimeDefaults) -> Vec<f64> {
-        let mut out = Vec::new();
+    /// The first corner of the waveform strictly after `t`, if any.
+    pub fn next_breakpoint(&self, t: f64, d: TimeDefaults) -> Option<f64> {
+        let eps = 1e-12 * t.abs().max(d.tstep);
         match self {
             Waveform::Pulse {
                 td,
@@ -102,28 +102,20 @@ impl Waveform {
                 let tf = pick(tf, d.tstep);
                 let pw = pw.unwrap_or(d.tstop);
                 let per = pick(per, d.tstop);
-                let mut start = *td;
-                while start <= tstop {
+                let k0 = (((t - td) / per).floor()).max(0.0);
+                for k in [k0, k0 + 1.0] {
+                    let start = td + k * per;
                     for c in [0.0, tr, tr + pw, tr + pw + tf] {
-                        let t = start + c;
-                        if t <= tstop {
-                            out.push(t);
+                        if start + c > t + eps {
+                            return Some(start + c);
                         }
                     }
-                    start += per;
-                    if out.len() > 2_000_000 {
-                        break;
-                    }
                 }
+                None
             }
-            Waveform::Sin { td, .. } => {
-                if *td > 0.0 && *td <= tstop {
-                    out.push(*td);
-                }
-            }
-            Waveform::Pwl(pts) => out.extend(pts.iter().map(|p| p.0).filter(|t| *t <= tstop)),
+            Waveform::Sin { td, .. } => (*td > t + eps).then_some(*td),
+            Waveform::Pwl(pts) => pts.iter().map(|p| p.0).find(|x| *x > t + eps),
         }
-        out
     }
 }
 
@@ -190,6 +182,36 @@ mod tests {
             phase_deg: 0.0,
         };
         assert!((s.value_at(0.25, D) - 3.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn breakpoints_walk_through_periods() {
+        let w = Waveform::Pulse {
+            v1: 0.0,
+            v2: 1.0,
+            td: 1e-6,
+            tr: Some(1e-7),
+            tf: Some(1e-7),
+            pw: Some(2e-6),
+            per: Some(1e-5),
+        };
+        let mut t = 0.0;
+        let mut seen = Vec::new();
+        while let Some(b) = w.next_breakpoint(t, D) {
+            if b > 1.2e-5 {
+                break;
+            }
+            seen.push(b);
+            t = b;
+        }
+        let want = [1e-6, 1.1e-6, 3.1e-6, 3.2e-6, 11e-6, 11.1e-6];
+        assert_eq!(seen.len(), want.len(), "{seen:?}");
+        for (a, b) in seen.iter().zip(want) {
+            assert!((a - b).abs() < 1e-15, "{a} vs {b}");
+        }
+        let pwl = Waveform::Pwl(vec![(0.0, 0.0), (1e-3, 1.0), (2e-3, 0.0)]);
+        assert_eq!(pwl.next_breakpoint(1e-3, D), Some(2e-3));
+        assert_eq!(pwl.next_breakpoint(2e-3, D), None);
     }
 
     #[test]
