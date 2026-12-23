@@ -1,0 +1,10 @@
+[package]
+name = "it-verify"
+description = "Runs ngspice and compares its results with ionic-traces"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+it-core = { path = "../it-core" }
