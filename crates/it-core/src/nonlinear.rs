@@ -130,6 +130,14 @@ impl DiodeDev {
         }
     }
 
+    /// Takes the junction voltage straight from `x`, without limiting.
+    pub fn seed(&mut self, x: &[f64], gmin: f64) {
+        self.v_old = self.t.v(x, 0) - self.t.v(x, 1);
+        let e = self.p.eval(self.v_old, gmin);
+        self.i_old = e.i;
+        self.g_old = e.g;
+    }
+
     pub fn load(
         &mut self,
         x: &[f64],
@@ -186,6 +194,14 @@ impl BjtDev {
             vbc_old: 0.0,
             prev: BjtEval::default(),
         }
+    }
+
+    pub fn seed(&mut self, x: &[f64], gmin: f64) {
+        let pol = self.p.polarity;
+        let (vc, vb, ve) = (self.t.v(x, 0), self.t.v(x, 1), self.t.v(x, 2));
+        self.vbe_old = pol * (vb - ve);
+        self.vbc_old = pol * (vb - vc);
+        self.prev = self.p.eval(self.vbe_old, self.vbc_old, gmin);
     }
 
     pub fn load(
@@ -290,6 +306,28 @@ impl MosDev {
             bs_old: (0.0, 0.0),
             bd_old: (0.0, 0.0),
         }
+    }
+
+    pub fn seed(&mut self, x: &[f64], gmin: f64) {
+        let pol = self.p.polarity;
+        let (vd, vg, vs, vb) = (
+            self.t.v(x, 0),
+            self.t.v(x, 1),
+            self.t.v(x, 2),
+            self.t.v(x, 3),
+        );
+        self.vgs_old = pol * (vg - vs);
+        self.vds_old = pol * (vd - vs);
+        self.vbs_old = pol * (vb - vs);
+        self.mode = if self.vds_old >= 0.0 { 1.0 } else { -1.0 };
+        let (g, d) = if self.mode > 0.0 {
+            (self.vgs_old, self.vds_old)
+        } else {
+            (self.vgs_old - self.vds_old, -self.vds_old)
+        };
+        self.prev = (g, d, self.p.eval(g, d));
+        self.bs_old = diode_iv(self.vbs_old, self.p.is, VT, gmin);
+        self.bd_old = diode_iv(self.vbs_old - self.vds_old, self.p.is, VT, gmin);
     }
 
     pub fn load(
@@ -435,6 +473,16 @@ pub enum Nonlinear {
 }
 
 impl Nonlinear {
+    /// Sets the stored junction voltages from `x` so the first Newton
+    /// iteration of a `uic` run starts exactly at the initial conditions.
+    pub fn seed(&mut self, x: &[f64], gmin: f64) {
+        match self {
+            Nonlinear::Diode(d) => d.seed(x, gmin),
+            Nonlinear::Bjt(d) => d.seed(x, gmin),
+            Nonlinear::Mos(d) => d.seed(x, gmin),
+        }
+    }
+
     pub fn load(
         &mut self,
         x: &[f64],

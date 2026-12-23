@@ -82,6 +82,22 @@ pub fn build_deck(text: &str, card: &str, raw_path: &str) -> String {
     out
 }
 
+/// First line of `ngspice --version`, for the report header.
+pub fn version() -> String {
+    let bin = std::env::var("IONIC_NGSPICE").unwrap_or_else(|_| "ngspice".to_string());
+    Command::new(bin)
+        .arg("--version")
+        .output()
+        .ok()
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .find_map(|l| l.split_whitespace().find(|w| w.starts_with("ngspice-")))
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "ngspice (version unknown)".to_string())
+}
+
 pub fn run(text: &str, analysis: &Analysis) -> Result<Table, String> {
     let bin = std::env::var("IONIC_NGSPICE").unwrap_or_else(|_| "ngspice".to_string());
     let dir: PathBuf = std::env::temp_dir().join(format!(

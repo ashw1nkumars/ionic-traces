@@ -1,0 +1,13 @@
+NMOS common-source stage with overlap capacitances
+Vdd vdd 0 DC 5
+Vin in 0 DC 0 AC 1
+Vg g 0 DC 1.6
+Rs in gg 10k
+Cc gg g 1u
+Rb g 0 10meg
+Rd vdd d 10k
+M1 d g 0 0 nm W=20u L=2u
+Cl d 0 2p
+.model nm NMOS(VTO=0.8 KP=80u LAMBDA=0.03 CGSO=2n CGDO=2n)
+.ac dec 20 100 1g
+.end

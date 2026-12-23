@@ -1,0 +1,15 @@
+BJT astable multivibrator
+* verify: osc v(c1)
+Vcc vcc 0 DC 5
+Rc1 vcc c1 1k
+Rc2 vcc c2 1k
+Rb1 vcc b1 47k
+Rb2 vcc b2 47k
+C1 c1 b2 10n
+C2 c2 b1 10n
+Q1 c1 b1 0 qn
+Q2 c2 b2 0 qn
+.model qn NPN(IS=1e-14 BF=100 BR=1 CJE=2p CJC=1p)
+.ic v(c1)=0.1 v(b1)=0.65 v(c2)=5 v(b2)=0
+.tran 1u 6m 0 0.2u uic
+.end

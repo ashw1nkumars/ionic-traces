@@ -10,6 +10,7 @@ use crate::devices::*;
 use crate::lu::SparseLu;
 use crate::nonlinear::*;
 use crate::result::{Kind, Series, Table};
+use crate::scalar::{Complex, Scalar};
 use crate::sparse::{Pattern, PatternBuilder, SparseMatrix};
 use crate::waveform::TimeDefaults;
 use std::collections::HashMap;
@@ -124,6 +125,49 @@ impl Layout {
                 "branch current of `{}`",
                 self.branch_names[idx - self.n_nodes]
             )
+        }
+    }
+}
+
+/// Frequencies of an `.ac` card, following ngspice 47's sweep rules as
+/// measured on it: octave and short decade sweeps are an exact geometric grid
+/// from `fstart` that stops at the last point not above `fstop`; a decade sweep
+/// that spans more than one decade is stretched so its last point is `fstop`.
+pub fn ac_frequencies(sweep: AcSweep, points: usize, fstart: f64, fstop: f64) -> Vec<f64> {
+    let n = points as f64;
+    let ratio = fstop / fstart;
+    match sweep {
+        AcSweep::Lin => {
+            if points == 1 {
+                vec![fstart]
+            } else {
+                (0..points)
+                    .map(|k| fstart + (fstop - fstart) * k as f64 / (n - 1.0))
+                    .collect()
+            }
+        }
+        AcSweep::Dec if ratio > 10.0 * (1.0 + 1e-9) => {
+            let intervals = ((n * ratio.log10() + 0.005).floor() as usize).max(1);
+            let delta = ratio.powf(1.0 / intervals as f64);
+            let mut f: Vec<f64> = (0..=intervals)
+                .map(|k| fstart * delta.powi(k as i32))
+                .collect();
+            f[intervals] = fstop;
+            f
+        }
+        AcSweep::Dec | AcSweep::Oct => {
+            let base = if sweep == AcSweep::Dec { 10f64 } else { 2f64 };
+            let mut out = Vec::new();
+            let mut k = 0;
+            loop {
+                let f = fstart * base.powf(k as f64 / n);
+                if f > fstop * (1.0 + 1.5e-3) {
+                    break;
+                }
+                out.push(f);
+                k += 1;
+            }
+            out
         }
     }
 }
@@ -607,33 +651,7 @@ impl System {
                 nonconv |= o.nonconv;
             }
             if let Some(tc) = &cfg.tran {
-                for c in &self.caps {
-                    let v = c.a.map_or(0.0, |i| x[i]) - c.b.map_or(0.0, |i| x[i]);
-                    let ic = self.charges.companion(c.qk, tc, c.c * v);
-                    let g = tc.a0 * c.c;
-                    let ieq = ic - g * v;
-                    for (t, row) in [c.a, c.b].into_iter().enumerate() {
-                        let sign = if t == 0 { 1.0 } else { -1.0 };
-                        if let Some(r) = row {
-                            self.rhs[r] -= sign * ieq;
-                        }
-                        for (u, s) in c.slots[t].iter().enumerate() {
-                            if let Some(s) = s {
-                                let su = if u == 0 { 1.0 } else { -1.0 };
-                                self.mat.vals[*s] += sign * su * g;
-                            }
-                        }
-                    }
-                }
-                for l in &self.inds {
-                    let i_l = x[l.br];
-                    self.charges.companion(l.qk, tc, l.l * i_l);
-                    if let Some(s) = l.slot_brbr {
-                        self.mat.vals[s] -= tc.a0 * l.l;
-                    }
-                    self.rhs[l.br] +=
-                        -tc.a0 * self.charges.q_prev[l.qk] - tc.b * self.charges.i_prev[l.qk];
-                }
+                self.load_reactive(x, tc);
             }
             if let Err(e) = self.lu.factor(&self.mat) {
                 return Err(self.singular(e));
@@ -858,6 +876,12 @@ impl System {
         if uic {
             for &(i, v) in &self.ic_nodes {
                 x[i] = v;
+            }
+            // Start every junction from the initial node voltages; limiting
+            // against zero would turn on the wrong side of a latch.
+            let gmin = self.circuit.options.gmin;
+            for d in &mut self.nonlinear {
+                d.seed(&x, gmin);
             }
         } else {
             self.dc_ic_force = !self.ic_nodes.is_empty();
@@ -1128,6 +1152,142 @@ impl System {
                     re,
                     im: Vec::new(),
                 })
+                .collect(),
+        })
+    }
+
+    /// Stamps capacitors and inductors for the given integration coefficients.
+    fn load_reactive(&mut self, x: &[f64], tc: &TranCoef) {
+        for c in &self.caps {
+            let v = c.a.map_or(0.0, |i| x[i]) - c.b.map_or(0.0, |i| x[i]);
+            let ic = self.charges.companion(c.qk, tc, c.c * v);
+            let g = tc.a0 * c.c;
+            let ieq = ic - g * v;
+            for (t, row) in [c.a, c.b].into_iter().enumerate() {
+                let sign = if t == 0 { 1.0 } else { -1.0 };
+                if let Some(r) = row {
+                    self.rhs[r] -= sign * ieq;
+                }
+                for (u, s) in c.slots[t].iter().enumerate() {
+                    if let Some(s) = s {
+                        let su = if u == 0 { 1.0 } else { -1.0 };
+                        self.mat.vals[*s] += sign * su * g;
+                    }
+                }
+            }
+        }
+        for l in &self.inds {
+            let i_l = x[l.br];
+            self.charges.companion(l.qk, tc, l.l * i_l);
+            if let Some(s) = l.slot_brbr {
+                self.mat.vals[s] -= tc.a0 * l.l;
+            }
+            self.rhs[l.br] += -tc.a0 * self.charges.q_prev[l.qk] - tc.b * self.charges.i_prev[l.qk];
+        }
+    }
+
+    /// Jacobian of the circuit at `x` with the integration coefficient `a0`
+    /// (zero gives the conductance matrix, one conductance plus capacitance).
+    fn small_signal_matrix(&mut self, x: &[f64], a0: f64) -> Vec<f64> {
+        let opts = &self.circuit.options;
+        let ctx = LoadCtx {
+            gmin: opts.gmin,
+            reltol: opts.reltol,
+            abstol: opts.abstol,
+            init: false,
+            tran: Some(TranCoef { a0, b: 0.0 }),
+        };
+        self.mat.vals.copy_from_slice(&self.statics);
+        self.rhs.fill(0.0);
+        for d in &mut self.nonlinear {
+            d.load(
+                x,
+                &ctx,
+                &mut self.charges,
+                &mut self.mat.vals,
+                &mut self.rhs,
+            );
+        }
+        self.load_reactive(x, &TranCoef { a0, b: 0.0 });
+        self.mat.vals.clone()
+    }
+
+    /// AC sweep: linearize at the operating point and solve `(G + jwC) x = b`.
+    pub fn ac(
+        &mut self,
+        sweep: AcSweep,
+        points: usize,
+        fstart: f64,
+        fstop: f64,
+    ) -> Result<Table, SimError> {
+        let freqs = ac_frequencies(sweep, points, fstart, fstop);
+        self.ac_at(&freqs)
+    }
+
+    /// AC response at the given frequencies.
+    pub fn ac_at(&mut self, freqs: &[f64]) -> Result<Table, SimError> {
+        let x0 = self.op()?;
+        let g = self.small_signal_matrix(&x0, 0.0);
+        let gc = self.small_signal_matrix(&x0, 1.0);
+        let n = self.size();
+        let mut b = vec![Complex::zero(); n];
+        let mut any = false;
+        for s in &self.sources {
+            if s.src.ac_mag == 0.0 {
+                continue;
+            }
+            any = true;
+            let ph = s.src.ac_phase_deg.to_radians();
+            let v = Complex::new(s.src.ac_mag * ph.cos(), s.src.ac_mag * ph.sin());
+            match s.branch {
+                Some(br) => b[br] += v,
+                None => {
+                    if let Some(p) = s.p {
+                        b[p] -= v;
+                    }
+                    if let Some(q) = s.n {
+                        b[q] += v;
+                    }
+                }
+            }
+        }
+        if !any {
+            return Err(SimError::Invalid(
+                "`.ac` needs at least one source with an AC magnitude".to_string(),
+            ));
+        }
+        let mut a = SparseMatrix::<Complex>::new(&self.pattern);
+        let mut lu = SparseLu::<Complex>::new();
+        let names = self.output_names();
+        let mut re: Vec<Vec<f64>> = vec![Vec::with_capacity(freqs.len()); names.len()];
+        let mut im = re.clone();
+        let mut sol = vec![Complex::zero(); n];
+        let mut work = vec![Complex::zero(); n];
+        for &f in freqs {
+            let w = 2.0 * std::f64::consts::PI * f;
+            for k in 0..a.vals.len() {
+                a.vals[k] = Complex::new(g[k], w * (gc[k] - g[k]));
+            }
+            if let Err(e) = lu.factor(&a) {
+                return Err(self.singular(e));
+            }
+            sol.copy_from_slice(&b);
+            lu.solve(&mut sol, &mut work);
+            let base = self.layout.branch_base();
+            let picks = (0..self.layout.n_nodes).chain(base..n);
+            for (k, idx) in picks.enumerate() {
+                re[k].push(sol[idx].re);
+                im[k].push(sol[idx].im);
+            }
+        }
+        Ok(Table {
+            kind: Kind::Ac,
+            axis_name: "frequency".to_string(),
+            axis: freqs.to_vec(),
+            series: names
+                .into_iter()
+                .zip(re.into_iter().zip(im))
+                .map(|(name, (re, im))| Series { name, re, im })
                 .collect(),
         })
     }
@@ -1456,5 +1616,56 @@ mod tests {
             at(&slow),
             at(&fast)
         );
+    }
+
+    #[test]
+    fn ac_grids_follow_ngspice() {
+        use AcSweep::*;
+        let g = |s, n, a, b| ac_frequencies(s, n, a, b);
+        assert_eq!(g(Dec, 10, 1.0, 100.0).len(), 21);
+        assert_eq!(g(Dec, 100, 1e5, 2e7).len(), 231);
+        assert_eq!(*g(Dec, 100, 1e5, 2e7).last().unwrap(), 2e7);
+        assert!((g(Dec, 100, 1e5, 2e7)[1] / 1e5 - 1.023304).abs() < 1e-6);
+        assert_eq!(g(Dec, 7, 10.0, 12345.0).len(), 22);
+        assert_eq!(g(Dec, 10, 1.0, 9.0).len(), 10);
+        assert_eq!(g(Dec, 10, 1.0, 9.98).len(), 10);
+        assert_eq!(g(Dec, 10, 1.0, 9.99).len(), 11);
+        assert_eq!(g(Dec, 10, 1.0, 50.0).len(), 17);
+        assert_eq!(g(Oct, 5, 1.0, 9.0).len(), 16);
+        assert_eq!(g(Lin, 5, 1.0, 9.0), vec![1.0, 3.0, 5.0, 7.0, 9.0]);
+    }
+
+    #[test]
+    fn rc_low_pass_corner_is_minus_three_db() {
+        let c = parse("rc\nV1 in 0 DC 0 AC 1\nR1 in out 1k\nC1 out 0 159.1549n\n").unwrap();
+        let mut s = System::new(&c).unwrap();
+        let t = s.ac_at(&[1000.0]).unwrap();
+        let v = t.get("v(out)").unwrap();
+        let mag = v.re[0].hypot(v.im[0]);
+        assert!(
+            (mag - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-6,
+            "{mag}"
+        );
+        assert!((v.im[0].atan2(v.re[0]).to_degrees() + 45.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn ac_without_a_source_is_an_error() {
+        let c = parse("rc\nV1 in 0 1\nR1 in 0 1k\n").unwrap();
+        let mut s = System::new(&c).unwrap();
+        let e = s.ac_at(&[1.0]).unwrap_err();
+        assert!(e.to_string().contains("AC magnitude"), "{e}");
+    }
+
+    #[test]
+    fn bjt_amplifier_has_gain_at_midband() {
+        let text = "ce\nVcc vcc 0 12\nVin in 0 DC 0 AC 1\nCin in b 10u\nR1 vcc b 47k\nR2 b 0 10k\nRc vcc c 2.2k\nRe e 0 1k\nCe e 0 100u\nQ1 c b e qn\n.model qn NPN(IS=2e-15 BF=150)\n";
+        let c = parse(text).unwrap();
+        let mut s = System::new(&c).unwrap();
+        let t = s.ac_at(&[10e3]).unwrap();
+        let v = t.get("v(c)").unwrap();
+        let gain = v.re[0].hypot(v.im[0]);
+        assert!(gain > 20.0 && gain < 400.0, "{gain}");
+        assert!(v.re[0] < 0.0, "inverting stage");
     }
 }
