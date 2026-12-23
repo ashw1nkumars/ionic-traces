@@ -215,12 +215,11 @@ fn full_factor<T: Scalar>(a: &SparseMatrix<T>) -> Result<Factors<T>, SingularErr
                 if col_done[j] {
                     continue;
                 }
-                let m = v.mag();
-                if m > 0.0 {
-                    col_cnt[j] += 1;
-                    row_cnt[i] += 1;
-                    col_max[j] = col_max[j].max(m);
-                }
+                // Structure counts regardless of the value: a refactor must stay
+                // valid when an entry that is zero now becomes nonzero later.
+                col_cnt[j] += 1;
+                row_cnt[i] += 1;
+                col_max[j] = col_max[j].max(v.mag());
             }
         }
         let mut best: Option<(usize, usize, usize, f64)> = None;
@@ -269,9 +268,6 @@ fn full_factor<T: Scalar>(a: &SparseMatrix<T>) -> Result<Factors<T>, SingularErr
             let Ok(pos) = rows[i].binary_search_by_key(&pc, |e| e.0) else {
                 continue;
             };
-            if rows[i][pos].1.mag() == 0.0 {
-                continue;
-            }
             let m = rows[i][pos].1 / pivot_val;
             rows[i][pos].1 = m;
             for &(j, u) in &urow {
@@ -532,6 +528,31 @@ mod tests {
         lu.solve(&mut x, &mut w);
         let want = dense_solve(&a, &[1.0, 2.0]).unwrap();
         assert!(rel_err(&x, &want) < 1e-9);
+    }
+
+    #[test]
+    fn entries_that_start_at_zero_are_still_factored() {
+        // (1,0) is zero on the first factorization and nonzero afterwards.
+        let t = [
+            (0, 0, 2.0),
+            (0, 1, 1.0),
+            (1, 0, 0.0),
+            (1, 1, 3.0),
+            (2, 2, 1.0),
+            (2, 0, 1.0),
+        ];
+        let mut a = SparseMatrix::from_triplets(3, &t);
+        let mut lu = SparseLu::new();
+        lu.factor(&a).unwrap();
+        let s = a.pattern.slot(1, 0).unwrap();
+        a.vals[s] = 1.5;
+        lu.factor(&a).unwrap();
+        let b = vec![1.0, 2.0, 3.0];
+        let want = dense_solve(&a, &b).unwrap();
+        let mut x = b.clone();
+        let mut w = vec![0.0; 3];
+        lu.solve(&mut x, &mut w);
+        assert!(rel_err(&x, &want) < 1e-12);
     }
 
     #[test]
