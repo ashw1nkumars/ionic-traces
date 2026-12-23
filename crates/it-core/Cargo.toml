@@ -1,0 +1,7 @@
+[package]
+name = "it-core"
+description = "Netlist parser, MNA assembly, sparse LU and analyses"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
