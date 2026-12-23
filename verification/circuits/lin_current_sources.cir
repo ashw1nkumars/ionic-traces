@@ -1,0 +1,10 @@
+Current sources into a resistor network
+I1 0 a 2m
+I2 b 0 1m
+R1 a 0 1k
+R2 a b 2.2k
+R3 b 0 3.3k
+R4 a c 470
+R5 c 0 680
+.op
+.end

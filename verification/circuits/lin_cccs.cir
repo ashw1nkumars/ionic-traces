@@ -1,0 +1,8 @@
+Current-controlled current source (current mirror with gain)
+V1 a 0 DC 5
+Vs a b 0
+R1 b 0 2.2k
+F1 0 out Vs 3
+RL out 0 1k
+.op
+.end

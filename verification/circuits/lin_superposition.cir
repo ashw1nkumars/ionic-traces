@@ -1,0 +1,9 @@
+Two voltage sources and a current source
+V1 a 0 DC 5
+V2 c 0 DC -3
+I1 0 b 1m
+R1 a b 1k
+R2 b c 2k
+R3 b 0 4.7k
+.op
+.end
