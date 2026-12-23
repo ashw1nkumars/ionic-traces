@@ -30,27 +30,29 @@ pub fn parse_value(text: &str) -> Option<f64> {
     }
     let mantissa: f64 = s[..end].parse().ok()?;
     let rest = &s[end..];
-    let scale = if rest.starts_with("meg") {
-        1e6
+    // Divide for negative powers: 10^k is exact in f64 for k <= 22, so
+    // `5 / 1e6` rounds correctly where `5 * 1e-6` would not.
+    let (mult, div) = if rest.starts_with("meg") {
+        (1e6, 1.0)
     } else if rest.starts_with("mil") {
-        25.4e-6
+        (25.4, 1e6)
     } else {
         match rest.bytes().next() {
-            Some(b'f') => 1e-15,
-            Some(b'p') => 1e-12,
-            Some(b'n') => 1e-9,
-            Some(b'u') => 1e-6,
-            Some(b'm') => 1e-3,
-            Some(b'k') => 1e3,
-            Some(b'g') => 1e9,
-            Some(b't') => 1e12,
-            _ => 1.0,
+            Some(b'f') => (1.0, 1e15),
+            Some(b'p') => (1.0, 1e12),
+            Some(b'n') => (1.0, 1e9),
+            Some(b'u') => (1.0, 1e6),
+            Some(b'm') => (1.0, 1e3),
+            Some(b'k') => (1e3, 1.0),
+            Some(b'g') => (1e9, 1.0),
+            Some(b't') => (1e12, 1.0),
+            _ => (1.0, 1.0),
         }
     };
     if !rest.bytes().all(|b| b.is_ascii_alphabetic()) {
         return None;
     }
-    Some(mantissa * scale)
+    Some(mantissa * mult / div)
 }
 
 fn exponent_follows(rest: &[u8]) -> bool {
