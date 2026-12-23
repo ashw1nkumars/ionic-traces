@@ -1,0 +1,9 @@
+Reverse-biased diode junction capacitance resonating with an inductor
+Vb b 0 DC 4
+Rb b a 100k
+L1 a n 100u
+Vs n 0 DC 0 AC 1
+D1 a 0 dv
+.model dv D(IS=1e-14 CJO=50p VJ=0.7 M=0.5)
+.ac dec 100 100k 20meg
+.end

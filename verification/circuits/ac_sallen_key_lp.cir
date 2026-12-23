@@ -1,0 +1,9 @@
+Unity-gain Sallen-Key low-pass (op-amp as a VCVS)
+V1 in 0 DC 0 AC 1
+R1 in a 10k
+R2 a b 10k
+C1 a out 10n
+C2 b 0 4.7n
+E1 out 0 b out 1e6
+.ac dec 40 10 100k
+.end

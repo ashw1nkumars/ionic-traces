@@ -1,0 +1,7 @@
+Series RLC band-pass across the resistor
+V1 in 0 DC 0 AC 1
+L1 in a 2m
+C1 a out 220n
+R1 out 0 47
+.ac dec 40 100 100k
+.end

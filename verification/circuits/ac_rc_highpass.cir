@@ -1,0 +1,6 @@
+First-order RC high-pass with phase-shifted drive
+V1 in 0 DC 0 AC 2 30
+C1 in out 47n
+R1 out 0 3.3k
+.ac dec 20 10 1meg
+.end

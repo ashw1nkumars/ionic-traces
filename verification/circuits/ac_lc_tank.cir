@@ -1,0 +1,7 @@
+Parallel RLC tank driven by a current source
+I1 0 a DC 0 AC 1m
+L1 a 0 1m
+C1 a 0 10n
+R1 a 0 20k
+.ac dec 100 1k 1meg
+.end
