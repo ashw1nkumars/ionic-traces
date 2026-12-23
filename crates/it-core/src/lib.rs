@@ -3,9 +3,11 @@
 
 pub mod analysis;
 pub mod circuit;
+pub mod devices;
 pub mod lu;
 pub mod mna;
 pub mod netlist;
+pub mod nonlinear;
 pub mod result;
 pub mod scalar;
 pub mod sparse;

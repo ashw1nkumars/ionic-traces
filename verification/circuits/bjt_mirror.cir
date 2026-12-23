@@ -1,0 +1,9 @@
+NPN current mirror with Early effect
+Vcc vcc 0 DC 10
+Rref vcc ref 9.3k
+Q1 ref ref 0 qn
+Q2 out ref 0 qn
+Rl vcc out 4.7k
+.model qn NPN(IS=1e-15 BF=120 VAF=50)
+.op
+.end

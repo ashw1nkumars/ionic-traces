@@ -9,10 +9,18 @@ fn circuits_match_ngspice() {
     let cases = verify_dir(&dir).expect("read circuits");
     let vectors: usize = cases.iter().map(|c| c.comparison.vectors.len()).sum();
     assert!(
-        cases.len() >= 13 && vectors >= 60,
+        cases.len() >= 28 && vectors >= 100,
         "{} cases, {vectors} vectors",
         cases.len()
     );
+    for c in &cases {
+        if let Some(w) = c.comparison.worst() {
+            println!(
+                "{:24} {:28} worst ratio {:.3} ({})",
+                c.circuit, c.analysis, w.worst_ratio, w.name
+            );
+        }
+    }
     let mut failures = Vec::new();
     for c in &cases {
         if !c.pass() {

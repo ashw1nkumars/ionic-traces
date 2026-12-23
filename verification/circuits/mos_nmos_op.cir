@@ -1,0 +1,8 @@
+NMOS common-source with resistor load
+Vdd vdd 0 DC 5
+Vg g 0 DC 2
+Rd vdd d 10k
+M1 d g 0 0 nm W=20u L=2u
+.model nm NMOS(VTO=0.8 KP=80u LAMBDA=0.03)
+.op
+.end

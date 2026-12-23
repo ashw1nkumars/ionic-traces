@@ -1,0 +1,9 @@
+NMOS current mirror
+Vdd vdd 0 DC 5
+Iref vdd ref 100u
+M1 ref ref 0 0 nm W=20u L=2u
+M2 out ref 0 0 nm W=40u L=2u
+Vo vdd out DC 2.5
+.model nm NMOS(VTO=0.8 KP=70u LAMBDA=0.04)
+.op
+.end
