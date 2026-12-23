@@ -11,6 +11,7 @@ pub struct Live {
     node_names: Vec<String>,
     branch_names: Vec<String>,
     element_names: Vec<String>,
+    pin_offsets: Vec<u32>,
     currents: Vec<f64>,
     n_nodes: usize,
     branch_base: usize,
@@ -42,6 +43,11 @@ impl Live {
         let node_names = circuit.nodes.iter().skip(1).cloned().collect();
         let branch_names = sys.layout.branch_names.clone();
         let element_names = circuit.elements.iter().map(|e| e.name.clone()).collect();
+        let mut pin_offsets = vec![0u32];
+        for e in &circuit.elements {
+            let last = pin_offsets.last().copied().unwrap_or(0);
+            pin_offsets.push(last + System::pin_count(&e.kind) as u32);
+        }
         let (n_nodes, branch_base) = (sys.layout.n_nodes, sys.layout.branch_base());
         Ok(Live {
             sys,
@@ -49,6 +55,7 @@ impl Live {
             node_names,
             branch_names,
             element_names,
+            pin_offsets,
             currents: Vec::new(),
             n_nodes,
             branch_base,
@@ -91,11 +98,28 @@ impl Live {
         &self.run.x[self.branch_base..]
     }
 
-    /// Current through each element in `element_names` order.
-    pub fn element_currents(&mut self) -> &[f64] {
+    /// Start of each element's terminals in `pin_currents`, with the total
+    /// as the last entry.
+    pub fn pin_offsets(&self) -> &[u32] {
+        &self.pin_offsets
+    }
+
+    /// Current into every terminal of every element, in `pin_offsets` layout.
+    pub fn pin_currents(&mut self) -> &[f64] {
         self.sys
-            .element_currents(&self.run.x, self.run.t, &mut self.currents);
+            .pin_currents(&self.run.x, self.run.t, &mut self.currents);
         &self.currents
+    }
+
+    /// Current through each element in `element_names` order: the current
+    /// into its first terminal.
+    pub fn element_currents(&mut self) -> Vec<f64> {
+        let offsets = self.pin_offsets.clone();
+        let pins = self.pin_currents();
+        offsets[..offsets.len() - 1]
+            .iter()
+            .map(|&o| pins[o as usize])
+            .collect()
     }
 
     /// Advances simulated time by up to `dt` seconds using at most
@@ -172,7 +196,7 @@ mod tests {
         let mut s = Live::new(RC, 0.0).unwrap();
         s.advance(1e-3, usize::MAX).unwrap();
         let names: Vec<String> = s.element_names().to_vec();
-        let cur = s.element_currents().to_vec();
+        let cur = s.element_currents();
         let at = |n: &str| cur[names.iter().position(|x| x == n).unwrap()];
         let expected = (5.0 - s.node_voltages()[1]) / 1e3;
         assert!((at("r1") - expected).abs() < 1e-9);
@@ -182,6 +206,23 @@ mod tests {
             at("c1")
         );
         assert!((at("v1") + expected).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pin_currents_conserve_charge_at_every_node() {
+        let text = "ce\nVcc vcc 0 12\nR1 vcc b 47k\nR2 b 0 10k\nRc vcc c 2.2k\nRe e 0 1k\nQ1 c b e qn\n.model qn NPN(IS=2e-15 BF=150)\n";
+        let mut s = Live::new(text, 1e-3).unwrap();
+        s.advance(1e-3, usize::MAX).unwrap();
+        let offsets = s.pin_offsets().to_vec();
+        assert_eq!(offsets, vec![0, 2, 4, 6, 8, 10, 13]);
+        let pins = s.pin_currents().to_vec();
+        // Every element's terminal currents sum to zero.
+        for w in offsets.windows(2) {
+            let sum: f64 = pins[w[0] as usize..w[1] as usize].iter().sum();
+            assert!(sum.abs() < 1e-9, "{sum}");
+        }
+        // The transistor's collector current is positive into the collector.
+        assert!(pins[10] > 1e-4);
     }
 
     #[test]

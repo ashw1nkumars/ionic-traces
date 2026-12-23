@@ -481,13 +481,13 @@ pub enum Nonlinear {
 }
 
 impl Nonlinear {
-    /// Current into the first terminal (anode, collector or drain) at the
-    /// last load, including the displacement current of the device charges.
-    pub fn main_current(&self) -> f64 {
+    /// Appends the current into each terminal at the last load, including
+    /// the displacement current of the device charges.
+    pub fn terminal_currents(&self, out: &mut Vec<f64>) {
         match self {
-            Nonlinear::Diode(d) => d.last_i[0],
-            Nonlinear::Bjt(d) => d.last_i[0],
-            Nonlinear::Mos(d) => d.last_i[0],
+            Nonlinear::Diode(d) => out.extend_from_slice(&d.last_i),
+            Nonlinear::Bjt(d) => out.extend_from_slice(&d.last_i),
+            Nonlinear::Mos(d) => out.extend_from_slice(&d.last_i),
         }
     }
 

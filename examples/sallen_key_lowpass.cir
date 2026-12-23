@@ -1,5 +1,5 @@
 Sallen-Key low-pass filtering a two-tone signal
-V1 in m SIN(0 1 1k)
+V1 in m SIN(0 1 1k) AC 1
 V2 m 0 SIN(0 0.5 10k)
 R1 in a 10k
 R2 a b 10k
@@ -7,4 +7,5 @@ C1 a out 10n
 C2 b 0 4.7n
 E1 out 0 b out 1e6
 .tran 5u 5m 0 5u
+.ac dec 20 10 100k
 .end

@@ -791,48 +791,71 @@ impl System {
         Ok(x)
     }
 
-    /// Current through every element, in netlist order, at solution `x` and
-    /// time `t`: from the positive to the negative terminal for two-terminal
-    /// parts, into the collector for a BJT and into the drain for a MOSFET.
-    /// Semiconductor and capacitor currents come from the last transient load.
-    pub fn element_currents(&self, x: &[f64], t: f64, out: &mut Vec<f64>) {
+    /// Number of terminals of an element, in SPICE order.
+    pub fn pin_count(kind: &ElementKind) -> usize {
+        match kind {
+            ElementKind::Bjt { .. } => 3,
+            ElementKind::Mosfet { .. } | ElementKind::Vcvs { .. } | ElementKind::Vccs { .. } => 4,
+            _ => 2,
+        }
+    }
+
+    /// Current flowing into every terminal of every element, elements in
+    /// netlist order and terminals in SPICE order, at solution `x` and time
+    /// `t`. A two-terminal part reports `[i, -i]` with `i` from the first
+    /// terminal through the part to the second. Semiconductor and capacitor
+    /// currents come from the last transient load.
+    pub fn pin_currents(&self, x: &[f64], t: f64, out: &mut Vec<f64>) {
         out.clear();
         let v = |id: NodeId| self.layout.node(id).map_or(0.0, |i| x[i]);
         let (mut ci, mut li, mut ni) = (0, 0, 0);
         for e in &self.circuit.elements {
-            let i = match &e.kind {
-                ElementKind::Resistor { a, b, r } => (v(*a) - v(*b)) / r,
+            let pair = |i: f64, out: &mut Vec<f64>| {
+                out.push(i);
+                out.push(-i);
+            };
+            match &e.kind {
+                ElementKind::Resistor { a, b, r } => pair((v(*a) - v(*b)) / r, out),
                 ElementKind::Capacitor { .. } => {
                     let k = self.caps[ci].qk;
                     ci += 1;
-                    self.charges.i_now[k]
+                    pair(self.charges.i_now[k], out);
                 }
                 ElementKind::Inductor { .. } => {
                     li += 1;
-                    x[self.inds[li - 1].br]
+                    pair(x[self.inds[li - 1].br], out);
                 }
-                ElementKind::VoltageSource { .. }
-                | ElementKind::Vcvs { .. }
-                | ElementKind::Ccvs { .. } => self.layout.branch(&e.name).map_or(0.0, |b| x[b]),
+                ElementKind::VoltageSource { .. } | ElementKind::Ccvs { .. } => {
+                    pair(self.layout.branch(&e.name).map_or(0.0, |b| x[b]), out)
+                }
+                ElementKind::Vcvs { .. } => {
+                    pair(self.layout.branch(&e.name).map_or(0.0, |b| x[b]), out);
+                    out.extend([0.0, 0.0]);
+                }
                 ElementKind::CurrentSource { .. } => {
                     let s = self.sources.iter().find(|s| s.name == e.name);
-                    s.map_or(0.0, |s| {
-                        s.dc_override
-                            .unwrap_or_else(|| s.src.value_at(t, self.defaults))
-                    })
+                    pair(
+                        s.map_or(0.0, |s| {
+                            s.dc_override
+                                .unwrap_or_else(|| s.src.value_at(t, self.defaults))
+                        }),
+                        out,
+                    );
                 }
-                ElementKind::Vccs { cp, cn, gm, .. } => gm * (v(*cp) - v(*cn)),
+                ElementKind::Vccs { cp, cn, gm, .. } => {
+                    pair(gm * (v(*cp) - v(*cn)), out);
+                    out.extend([0.0, 0.0]);
+                }
                 ElementKind::Cccs { ctrl, gain, .. } => {
-                    gain * self.layout.branch(ctrl).map_or(0.0, |b| x[b])
+                    pair(gain * self.layout.branch(ctrl).map_or(0.0, |b| x[b]), out)
                 }
                 ElementKind::Diode { .. }
                 | ElementKind::Bjt { .. }
                 | ElementKind::Mosfet { .. } => {
                     ni += 1;
-                    self.nonlinear[ni - 1].main_current()
+                    self.nonlinear[ni - 1].terminal_currents(out);
                 }
-            };
-            out.push(i);
+            }
         }
     }
 
