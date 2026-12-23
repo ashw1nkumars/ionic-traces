@@ -1,0 +1,6 @@
+LC tank ringing from an initial capacitor voltage
+L1 a 0 1m IC=0
+C1 a 0 1u IC=2
+R1 a 0 100k
+.tran 1u 600u uic
+.end

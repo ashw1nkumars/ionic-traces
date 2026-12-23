@@ -36,6 +36,9 @@ impl std::error::Error for SimError {}
 
 pub type Idx = Option<usize>;
 
+/// Conductance used to hold `.ic` nodes during the operating point.
+const IC_CONDUCTANCE: f64 = 1e10;
+
 pub struct Layout {
     pub n_nodes: usize,
     /// Internal nodes (diode series resistance) sit between nodes and branches.
@@ -125,6 +128,29 @@ impl Layout {
     }
 }
 
+/// ngspice defaults for local truncation error control.
+const TRTOL: f64 = 7.0;
+const CHGTOL: f64 = 1e-14;
+
+/// State of a running transient, advanced by `System::tran_step`.
+pub struct TranRun {
+    pub t: f64,
+    h: f64,
+    pub x: Vec<f64>,
+    tstop: f64,
+    hmax: f64,
+    hmin: f64,
+    h_init: f64,
+    /// Accepted points usable for divided differences, counting the latest.
+    hist: usize,
+    delta: [f64; 4],
+    q1: Vec<f64>,
+    q2: Vec<f64>,
+    force_be: bool,
+    pub steps: usize,
+    pub rejected: usize,
+}
+
 struct SourceDev {
     name: String,
     src: Source,
@@ -136,6 +162,23 @@ struct SourceDev {
     dc_override: Option<f64>,
 }
 
+struct CapDev {
+    a: Idx,
+    b: Idx,
+    c: f64,
+    ic: Option<f64>,
+    slots: [[Option<usize>; 2]; 2],
+    qk: usize,
+}
+
+struct IndDev {
+    l: f64,
+    ic: Option<f64>,
+    br: usize,
+    slot_brbr: Option<usize>,
+    qk: usize,
+}
+
 pub struct System {
     pub circuit: Circuit,
     pub layout: Layout,
@@ -143,6 +186,10 @@ pub struct System {
     statics: Vec<f64>,
     sources: Vec<SourceDev>,
     nonlinear: Vec<Nonlinear>,
+    caps: Vec<CapDev>,
+    inds: Vec<IndDev>,
+    charges: Charges,
+    ic_nodes: Vec<(usize, f64)>,
     node_diag: Vec<usize>,
     mat: SparseMatrix<f64>,
     rhs: Vec<f64>,
@@ -150,12 +197,16 @@ pub struct System {
     xn: Vec<f64>,
     lu: SparseLu<f64>,
     defaults: TimeDefaults,
+    dc_ic_force: bool,
 }
 
 struct Built {
     statics: Vec<(usize, f64)>,
     sources: Vec<SourceDev>,
     nonlinear: Vec<Nonlinear>,
+    caps: Vec<CapDev>,
+    inds: Vec<IndDev>,
+    n_charges: usize,
 }
 
 struct Stamper<'a> {
@@ -205,6 +256,9 @@ fn build_devices(c: &Circuit, layout: &Layout, slot: SlotFn) -> Result<Built, Si
     };
     let mut sources = Vec::new();
     let mut nonlinear = Vec::new();
+    let mut caps = Vec::new();
+    let mut inds = Vec::new();
+    let mut nq = 0usize;
     let nx = |id: NodeId| layout.node(id);
     for e in &c.elements {
         match &e.kind {
@@ -215,14 +269,40 @@ fn build_devices(c: &Circuit, layout: &Layout, slot: SlotFn) -> Result<Built, Si
                 st.add(a, b, -g);
                 st.add(b, a, -g);
             }
-            ElementKind::Capacitor { .. } => {}
-            ElementKind::Inductor { a, b, .. } => {
+            ElementKind::Capacitor { a, b, c: cap, ic } => {
+                let (a, b) = (nx(*a), nx(*b));
+                let idx = [a, b];
+                let mut slots = [[None; 2]; 2];
+                for t in 0..2 {
+                    for u in 0..2 {
+                        slots[t][u] = (st.slot)(idx[t], idx[u]);
+                    }
+                }
+                caps.push(CapDev {
+                    a,
+                    b,
+                    c: *cap,
+                    ic: *ic,
+                    slots,
+                    qk: nq,
+                });
+                nq += 1;
+            }
+            ElementKind::Inductor { a, b, l, ic } => {
                 let br = layout.branch(&e.name);
                 let (a, b) = (nx(*a), nx(*b));
                 st.add(a, br, 1.0);
                 st.add(b, br, -1.0);
                 st.add(br, a, 1.0);
                 st.add(br, b, -1.0);
+                inds.push(IndDev {
+                    l: *l,
+                    ic: *ic,
+                    br: br.expect("inductor has a branch"),
+                    slot_brbr: (st.slot)(br, br),
+                    qk: nq,
+                });
+                nq += 1;
             }
             ElementKind::VoltageSource { p, n, src } => {
                 let br = layout.branch(&e.name);
@@ -297,7 +377,14 @@ fn build_devices(c: &Circuit, layout: &Layout, slot: SlotFn) -> Result<Built, Si
                     }
                     None => a,
                 };
-                nonlinear.push(Nonlinear::Diode(DiodeDev::new(p, inner, k, &mut *st.slot)));
+                nonlinear.push(Nonlinear::Diode(DiodeDev::new(
+                    p,
+                    inner,
+                    k,
+                    nq,
+                    &mut *st.slot,
+                )));
+                nq += 1;
             }
             ElementKind::Bjt {
                 c: cc,
@@ -312,8 +399,10 @@ fn build_devices(c: &Circuit, layout: &Layout, slot: SlotFn) -> Result<Built, Si
                     nx(*cc),
                     nx(*b),
                     nx(*ee),
+                    nq,
                     &mut *st.slot,
                 )));
+                nq += 2;
             }
             ElementKind::Mosfet {
                 d,
@@ -331,8 +420,10 @@ fn build_devices(c: &Circuit, layout: &Layout, slot: SlotFn) -> Result<Built, Si
                     nx(*g),
                     nx(*s),
                     nx(*b),
+                    nq,
                     &mut *st.slot,
                 )));
+                nq += 3;
             }
         }
     }
@@ -340,6 +431,9 @@ fn build_devices(c: &Circuit, layout: &Layout, slot: SlotFn) -> Result<Built, Si
         statics: st.statics,
         sources,
         nonlinear,
+        caps,
+        inds,
+        n_charges: nq,
     })
 }
 
@@ -349,6 +443,11 @@ struct NewtonCfg {
     gshunt: f64,
     init: bool,
     max_iter: usize,
+    /// Source evaluation time; `None` means the DC value.
+    time: Option<f64>,
+    tran: Option<TranCoef>,
+    /// Hold `.ic` nodes at their values (operating point before a transient).
+    ic_force: bool,
 }
 
 impl System {
@@ -405,10 +504,19 @@ impl System {
             statics,
             sources: built.sources,
             nonlinear: built.nonlinear,
+            caps: built.caps,
+            inds: built.inds,
+            charges: Charges::new(built.n_charges),
+            ic_nodes: circuit
+                .initial_conditions
+                .iter()
+                .filter_map(|(id, v)| layout.node(*id).map(|i| (i, *v)))
+                .collect(),
             node_diag,
             pattern,
             layout,
             defaults,
+            dc_ic_force: false,
         })
     }
 
@@ -432,11 +540,14 @@ impl System {
         }
     }
 
-    fn load_sources(&mut self, scale: f64) {
+    fn load_sources(&mut self, scale: f64, time: Option<f64>) {
         for s in &self.sources {
-            let v = scale
-                * s.dc_override
-                    .unwrap_or_else(|| s.src.dc_value(self.defaults));
+            let raw = match (s.dc_override, time) {
+                (Some(v), _) => v,
+                (None, Some(t)) => s.src.value_at(t, self.defaults),
+                (None, None) => s.src.dc_value(self.defaults),
+            };
+            let v = scale * raw;
             match s.branch {
                 Some(br) => self.rhs[br] += v,
                 None => {
@@ -468,26 +579,70 @@ impl System {
                     self.mat.vals[s] += cfg.gshunt;
                 }
             }
-            self.load_sources(cfg.src_scale);
+            self.load_sources(cfg.src_scale, cfg.time);
+            if cfg.ic_force {
+                for &(i, v) in &self.ic_nodes {
+                    self.mat.vals[self.node_diag[i]] += IC_CONDUCTANCE;
+                    self.rhs[i] += IC_CONDUCTANCE * v;
+                }
+            }
             let ctx = LoadCtx {
                 gmin,
                 reltol,
                 abstol,
                 init: cfg.init && iter == 1,
+                tran: cfg.tran,
             };
             let mut limited = false;
             let mut nonconv = false;
             for d in &mut self.nonlinear {
-                let o = d.load(x, &ctx, &mut self.mat.vals, &mut self.rhs);
+                let o = d.load(
+                    x,
+                    &ctx,
+                    &mut self.charges,
+                    &mut self.mat.vals,
+                    &mut self.rhs,
+                );
                 limited |= o.limited;
                 nonconv |= o.nonconv;
+            }
+            if let Some(tc) = &cfg.tran {
+                for c in &self.caps {
+                    let v = c.a.map_or(0.0, |i| x[i]) - c.b.map_or(0.0, |i| x[i]);
+                    let ic = self.charges.companion(c.qk, tc, c.c * v);
+                    let g = tc.a0 * c.c;
+                    let ieq = ic - g * v;
+                    for (t, row) in [c.a, c.b].into_iter().enumerate() {
+                        let sign = if t == 0 { 1.0 } else { -1.0 };
+                        if let Some(r) = row {
+                            self.rhs[r] -= sign * ieq;
+                        }
+                        for (u, s) in c.slots[t].iter().enumerate() {
+                            if let Some(s) = s {
+                                let su = if u == 0 { 1.0 } else { -1.0 };
+                                self.mat.vals[*s] += sign * su * g;
+                            }
+                        }
+                    }
+                }
+                for l in &self.inds {
+                    let i_l = x[l.br];
+                    self.charges.companion(l.qk, tc, l.l * i_l);
+                    if let Some(s) = l.slot_brbr {
+                        self.mat.vals[s] -= tc.a0 * l.l;
+                    }
+                    self.rhs[l.br] +=
+                        -tc.a0 * self.charges.q_prev[l.qk] - tc.b * self.charges.i_prev[l.qk];
+                }
             }
             if let Err(e) = self.lu.factor(&self.mat) {
                 return Err(self.singular(e));
             }
             self.xn.copy_from_slice(&self.rhs);
             self.lu.solve(&mut self.xn, &mut self.work);
-            if self.nonlinear.is_empty() {
+            // A transient needs a second pass even for linear circuits so the
+            // stored charges belong to the solution, not to the previous iterate.
+            if self.nonlinear.is_empty() && cfg.tran.is_none() {
                 x.copy_from_slice(&self.xn);
                 return Ok(iter);
             }
@@ -518,12 +673,15 @@ impl System {
         )))
     }
 
-    fn base_cfg() -> NewtonCfg {
+    fn base_cfg(&self) -> NewtonCfg {
         NewtonCfg {
             src_scale: 1.0,
             gshunt: 0.0,
             init: true,
             max_iter: 100,
+            time: None,
+            tran: None,
+            ic_force: self.dc_ic_force,
         }
     }
 
@@ -536,7 +694,7 @@ impl System {
             let cfg = NewtonCfg {
                 gshunt: g,
                 init: g == 1e-2,
-                ..Self::base_cfg()
+                ..self.base_cfg()
             };
             self.newton(x, cfg)?;
             if g <= self.circuit.options.gmin {
@@ -546,7 +704,7 @@ impl System {
         }
         let cfg = NewtonCfg {
             init: false,
-            ..Self::base_cfg()
+            ..self.base_cfg()
         };
         self.newton(x, cfg).map(|_| ())
     }
@@ -563,7 +721,7 @@ impl System {
             let cfg = NewtonCfg {
                 src_scale: target,
                 init: first,
-                ..Self::base_cfg()
+                ..self.base_cfg()
             };
             match self.newton(x, cfg) {
                 Ok(_) => {
@@ -586,7 +744,7 @@ impl System {
 
     fn solve_dc_from_scratch(&mut self, x: &mut [f64]) -> Result<(), SimError> {
         x.fill(0.0);
-        let first_err = match self.newton(x, Self::base_cfg()) {
+        let first_err = match self.newton(x, self.base_cfg()) {
             Ok(_) => return Ok(()),
             Err(e) => e,
         };
@@ -653,6 +811,327 @@ impl System {
         }
     }
 
+    /// Evaluates every storage element at `x` and makes it the integration
+    /// history: charges become `q_prev`, currents are zero.
+    fn init_charges(&mut self, x: &[f64]) {
+        let opts = &self.circuit.options;
+        let ctx = LoadCtx {
+            gmin: opts.gmin,
+            reltol: opts.reltol,
+            abstol: opts.abstol,
+            init: false,
+            tran: Some(TranCoef { a0: 0.0, b: 0.0 }),
+        };
+        self.rhs.fill(0.0);
+        for d in &mut self.nonlinear {
+            d.load(
+                x,
+                &ctx,
+                &mut self.charges,
+                &mut self.mat.vals,
+                &mut self.rhs,
+            );
+        }
+        for c in &self.caps {
+            let v = c.a.map_or(0.0, |i| x[i]) - c.b.map_or(0.0, |i| x[i]);
+            self.charges.q_now[c.qk] = c.c * v;
+        }
+        for l in &self.inds {
+            self.charges.q_now[l.qk] = l.l * x[l.br];
+        }
+        self.charges.q_prev.copy_from_slice(&self.charges.q_now);
+        self.charges.i_prev.fill(0.0);
+    }
+
+    /// Prepares a transient run: operating point (or initial conditions with
+    /// `uic`) and the integration history.
+    pub fn tran_start(
+        &mut self,
+        tstep: f64,
+        tstop: f64,
+        tmax: Option<f64>,
+        uic: bool,
+    ) -> Result<TranRun, SimError> {
+        self.defaults = TimeDefaults { tstep, tstop };
+        let n = self.size();
+        let mut x = vec![0.0; n];
+        if uic {
+            for &(i, v) in &self.ic_nodes {
+                x[i] = v;
+            }
+        } else {
+            self.dc_ic_force = !self.ic_nodes.is_empty();
+            let r = self.solve_dc_from_scratch(&mut x);
+            self.dc_ic_force = false;
+            r?;
+        }
+        self.init_charges(&x);
+        if uic {
+            for c in &self.caps {
+                if let Some(v) = c.ic {
+                    self.charges.q_prev[c.qk] = c.c * v;
+                }
+            }
+            for l in &self.inds {
+                if let Some(i) = l.ic {
+                    self.charges.q_prev[l.qk] = l.l * i;
+                }
+            }
+        }
+        let hmax = tmax.unwrap_or(tstep).min(tstop / 50.0).max(tstop * 1e-9);
+        let h_init = (tstop / 100.0).min(tstep) / 10.0;
+        Ok(TranRun {
+            t: 0.0,
+            h: h_init,
+            x,
+            tstop,
+            hmax,
+            hmin: tstop * 1e-13,
+            h_init,
+            hist: 1,
+            delta: [0.0; 4],
+            q1: self.charges.q_prev.clone(),
+            q2: self.charges.q_prev.clone(),
+            force_be: true,
+            steps: 0,
+            rejected: 0,
+        })
+    }
+
+    /// Distance to the next waveform corner after `t`.
+    fn next_breakpoint(&self, t: f64) -> Option<f64> {
+        self.sources
+            .iter()
+            .filter(|s| s.dc_override.is_none())
+            .filter_map(|s| s.src.wave.as_ref()?.next_breakpoint(t, self.defaults))
+            .min_by(f64::total_cmp)
+    }
+
+    /// Advances one accepted internal step, never past `t_limit`.
+    pub fn tran_step(&mut self, run: &mut TranRun, t_limit: f64) -> Result<(), SimError> {
+        let (reltol, abstol) = (self.circuit.options.reltol, self.circuit.options.abstol);
+        let limit = t_limit.min(run.tstop);
+        let mut x_new = run.x.clone();
+        loop {
+            let mut h = run.h.min(run.hmax).min(limit - run.t);
+            let mut at_bp = false;
+            let mut t_end = run.t + h;
+            if let Some(bp) = self.next_breakpoint(run.t) {
+                if t_end >= bp - 1e-12 * run.tstop.max(1e-30) {
+                    h = bp - run.t;
+                    t_end = bp;
+                    at_bp = true;
+                }
+            }
+            if t_end >= limit - 1e-12 * run.tstop {
+                h = limit - run.t;
+                t_end = limit;
+                at_bp = false;
+            }
+            if h < run.hmin {
+                if h > 0.0 && run.h <= run.hmin {
+                    return Err(SimError::NoConvergence(format!(
+                        "timestep too small at t = {:e} s",
+                        run.t
+                    )));
+                }
+                if h <= 0.0 {
+                    return Ok(());
+                }
+            }
+            let use_be = run.force_be;
+            let tc = if use_be {
+                TranCoef {
+                    a0: 1.0 / h,
+                    b: 0.0,
+                }
+            } else {
+                TranCoef {
+                    a0: 2.0 / h,
+                    b: 1.0,
+                }
+            };
+            x_new.copy_from_slice(&run.x);
+            let cfg = NewtonCfg {
+                init: false,
+                max_iter: 20,
+                time: Some(run.t + h),
+                tran: Some(tc),
+                ..self.base_cfg()
+            };
+            if self.newton(&mut x_new, cfg).is_err() {
+                run.rejected += 1;
+                run.h = h / 8.0;
+                if run.h < run.hmin {
+                    return Err(SimError::NoConvergence(format!(
+                        "timestep too small at t = {:e} s",
+                        run.t
+                    )));
+                }
+                continue;
+            }
+            // Local truncation error from divided differences of the charges.
+            let order = if use_be { 1 } else { 2 };
+            let mut new_h = 2.0 * h;
+            if run.hist > order {
+                let mut dt = [h, run.delta[0], run.delta[1], run.delta[2]];
+                if run.hist < 3 {
+                    dt[2] = 0.0;
+                }
+                let factor = if use_be { 0.5 } else { 1.0 / 12.0 };
+                let mut best = f64::INFINITY;
+                for k in 0..self.charges.q_now.len() {
+                    let ch = &self.charges;
+                    let volttol = abstol + reltol * ch.i_now[k].abs().max(ch.i_prev[k].abs());
+                    let chargetol =
+                        reltol * ch.q_now[k].abs().max(ch.q_prev[k].abs()).max(CHGTOL) / h;
+                    let tol = volttol.max(chargetol);
+                    let mut diff = [ch.q_now[k], ch.q_prev[k], run.q1[k], run.q2[k], 0.0];
+                    let mut dtmp = [dt[0], dt[1], dt[2], dt[3], 0.0];
+                    let mut j = order as isize;
+                    loop {
+                        for i in 0..=(j as usize) {
+                            diff[i] = (diff[i] - diff[i + 1]) / dtmp[i];
+                        }
+                        j -= 1;
+                        if j < 0 {
+                            break;
+                        }
+                        for i in 0..=(j as usize) {
+                            dtmp[i] = dtmp[i + 1] + dt[i];
+                        }
+                    }
+                    let mut del = TRTOL * tol / abstol.max(factor * diff[0].abs());
+                    if order == 2 {
+                        del = del.sqrt();
+                    }
+                    best = best.min(del);
+                }
+                new_h = best.min(2.0 * h);
+                if new_h < 0.9 * h && h > run.hmin * 4.0 {
+                    run.rejected += 1;
+                    run.h = new_h;
+                    continue;
+                }
+            }
+            // Accept.
+            run.delta = [h, run.delta[0], run.delta[1], run.delta[2]];
+            run.q2.copy_from_slice(&run.q1);
+            run.q1.copy_from_slice(&self.charges.q_prev);
+            self.charges.q_prev.copy_from_slice(&self.charges.q_now);
+            self.charges.i_prev.copy_from_slice(&self.charges.i_now);
+            run.x.copy_from_slice(&x_new);
+            run.t = t_end;
+            run.steps += 1;
+            run.hist += 1;
+            run.force_be = false;
+            run.h = new_h.min(run.hmax);
+            if at_bp {
+                run.force_be = true;
+                run.hist = 1;
+                run.h = run.h.min(run.h_init);
+            }
+            return Ok(());
+        }
+    }
+
+    /// Full transient returning every accepted internal step.
+    pub fn tran_raw(
+        &mut self,
+        tstep: f64,
+        tstop: f64,
+        tmax: Option<f64>,
+        uic: bool,
+    ) -> Result<Table, SimError> {
+        let hmax_user = tmax.unwrap_or(tstep);
+        let mut run = self.tran_start(tstep, tstop, Some(hmax_user), uic)?;
+        let names = self.output_names();
+        let mut axis = Vec::new();
+        let mut series: Vec<Vec<f64>> = vec![Vec::new(); names.len()];
+        let mut row = Vec::new();
+        // With `uic` there is no consistent solution at t = 0 (ngspice does not
+        // report one either), so the first row is the first solved step.
+        if !uic {
+            self.outputs(&run.x, &mut row);
+            axis.push(0.0);
+            for (s, v) in series.iter_mut().zip(&row) {
+                s.push(*v);
+            }
+        }
+        while run.t < tstop * (1.0 - 1e-12) {
+            self.tran_step(&mut run, tstop)?;
+            self.outputs(&run.x, &mut row);
+            axis.push(run.t);
+            for (s, v) in series.iter_mut().zip(&row) {
+                s.push(*v);
+            }
+        }
+        Ok(Table {
+            kind: Kind::Tran,
+            axis_name: "time".to_string(),
+            axis,
+            series: names
+                .into_iter()
+                .zip(series)
+                .map(|(name, re)| Series {
+                    name,
+                    re,
+                    im: Vec::new(),
+                })
+                .collect(),
+        })
+    }
+
+    /// Transient resampled by linear interpolation onto the `tstep` grid
+    /// from `tstart` to `tstop`.
+    pub fn tran(
+        &mut self,
+        tstep: f64,
+        tstop: f64,
+        tstart: f64,
+        tmax: Option<f64>,
+        uic: bool,
+    ) -> Result<Table, SimError> {
+        let raw = self.tran_raw(tstep, tstop, tmax, uic)?;
+        let n_out = (((tstop - tstart) / tstep) + 1e-9).floor() as usize + 1;
+        let mut axis = Vec::with_capacity(n_out);
+        let mut series: Vec<Vec<f64>> = vec![Vec::with_capacity(n_out); raw.series.len()];
+        let times = &raw.axis;
+        let mut k = 0;
+        for m in 0..n_out {
+            let t = (tstart + m as f64 * tstep).min(tstop);
+            while k + 2 < times.len() && times[k + 1] < t {
+                k += 1;
+            }
+            let k1 = (k + 1).min(times.len() - 1);
+            let (t0, t1) = (times[k], times[k1]);
+            let f = if t1 > t0 {
+                ((t - t0) / (t1 - t0)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            for (out, src) in series.iter_mut().zip(&raw.series) {
+                out.push(src.re[k] + (src.re[k1] - src.re[k]) * f);
+            }
+            axis.push(t);
+        }
+        Ok(Table {
+            kind: Kind::Tran,
+            axis_name: raw.axis_name,
+            axis,
+            series: raw
+                .series
+                .into_iter()
+                .zip(series)
+                .map(|(s, re)| Series {
+                    name: s.name,
+                    re,
+                    im: Vec::new(),
+                })
+                .collect(),
+        })
+    }
+
     /// DC sweep of one source, warm-starting each point from the previous one.
     pub fn dc_sweep(
         &mut self,
@@ -679,10 +1158,9 @@ impl System {
         let mut x = vec![0.0; self.size()];
         let mut row = Vec::new();
         let warm = NewtonCfg {
-            src_scale: 1.0,
-            gshunt: 0.0,
             init: false,
             max_iter: 50,
+            ..self.base_cfg()
         };
         for k in 0..points {
             let v = start + step * k as f64;
@@ -879,5 +1357,104 @@ mod tests {
             op("m\nVdd d 0 5\nVg g 0 3\nM1 d g 0 0 nm W=10u L=1u\n.model nm NMOS(VTO=1 KP=100u)\n");
         // beta = 1 mA/V^2, vgst = 2, id = 0.5 * beta * vgst^2 = 2 mA
         assert!((t.op_value("i(vdd)").unwrap() + 2e-3).abs() < 1e-9);
+    }
+
+    fn tran(text: &str) -> Table {
+        let c = parse(text).unwrap();
+        let mut s = System::new(&c).unwrap();
+        let Analysis::Tran {
+            tstep,
+            tstop,
+            tstart,
+            tmax,
+            uic,
+        } = c.analyses[0].clone()
+        else {
+            panic!("no .tran")
+        };
+        s.tran(tstep, tstop, tstart, tmax, uic).unwrap()
+    }
+
+    #[test]
+    fn rc_step_matches_the_exponential() {
+        let t =
+            tran("rc\nV1 in 0 PULSE(0 5 0 1n 1n 1 2)\nR1 in out 1k\nC1 out 0 1u\n.tran 50u 5m\n");
+        let v = &t.get("v(out)").unwrap().re;
+        assert_eq!(t.axis.len(), 101);
+        for (k, tk) in t.axis.iter().enumerate().skip(1) {
+            let want = 5.0 * (1.0 - (-tk / 1e-3).exp());
+            assert!((v[k] - want).abs() < 0.01, "t {tk}: {} vs {want}", v[k]);
+        }
+    }
+
+    #[test]
+    fn lc_tank_rings_at_the_resonant_frequency() {
+        let t = tran("lc\nL1 a 0 1m\nC1 a 0 1u IC=1\n.tran 0.5u 400u uic\n");
+        let v = &t.get("v(a)").unwrap().re;
+        // f0 = 1 / (2 pi sqrt(LC)) = 5033 Hz, period 198.7 us.
+        let mut crossings = Vec::new();
+        for k in 1..v.len() {
+            if v[k - 1] > 0.0 && v[k] <= 0.0 {
+                let f = v[k - 1] / (v[k - 1] - v[k]);
+                crossings.push(t.axis[k - 1] + f * (t.axis[k] - t.axis[k - 1]));
+            }
+        }
+        assert!(crossings.len() >= 2, "{crossings:?}");
+        let period = crossings[1] - crossings[0];
+        assert!((period - 198.69e-6).abs() < 0.01 * 198.69e-6, "{period}");
+    }
+
+    #[test]
+    fn steps_land_on_waveform_corners() {
+        let c =
+            parse("p\nV1 in 0 PULSE(0 1 10u 1u 1u 20u 100u)\nR1 in 0 1k\n.tran 1u 100u\n").unwrap();
+        let mut s = System::new(&c).unwrap();
+        let mut run = s.tran_start(1e-6, 100e-6, None, false).unwrap();
+        let mut times = Vec::new();
+        while run.t < 100e-6 * (1.0 - 1e-12) {
+            s.tran_step(&mut run, 100e-6).unwrap();
+            times.push(run.t);
+        }
+        for corner in [10e-6, 11e-6, 31e-6, 32e-6] {
+            assert!(
+                times.iter().any(|t| (t - corner).abs() < 1e-15),
+                "no step at {corner}"
+            );
+        }
+    }
+
+    #[test]
+    fn step_size_grows_when_nothing_happens() {
+        let c =
+            parse("rc\nV1 in 0 PULSE(0 1 0 1n 1n 1 2)\nR1 in out 1k\nC1 out 0 1u\n.tran 1u 20m\n")
+                .unwrap();
+        let mut s = System::new(&c).unwrap();
+        let mut run = s.tran_start(1e-6, 20e-3, Some(1e-3), false).unwrap();
+        while run.t < 20e-3 * (1.0 - 1e-12) {
+            s.tran_step(&mut run, 20e-3).unwrap();
+        }
+        assert!(run.steps < 400, "{} steps for a settled RC", run.steps);
+    }
+
+    #[test]
+    fn dot_ic_sets_the_starting_point_without_uic() {
+        let t = tran("ic\nR1 a 0 1k\nC1 a 0 1u\n.ic v(a)=2\n.tran 20u 3m\n");
+        let v = &t.get("v(a)").unwrap().re;
+        assert!((v[0] - 2.0).abs() < 1e-3, "{}", v[0]);
+        let want = 2.0 * (-t.axis[50] / 1e-3).exp();
+        assert!((v[50] - want).abs() < 0.01);
+    }
+
+    #[test]
+    fn diode_capacitance_slows_the_edge() {
+        let slow = tran("d\nV1 in 0 PULSE(0 5 1u 1n 1n 100u 200u)\nR1 in a 10k\nD1 0 a dm\n.model dm D(IS=1e-14 CJO=100p VJ=0.7)\n.tran 0.1u 20u\n");
+        let fast = tran("d\nV1 in 0 PULSE(0 5 1u 1n 1n 100u 200u)\nR1 in a 10k\nD1 0 a dm\n.model dm D(IS=1e-14)\n.tran 0.1u 20u\n");
+        let at = |t: &Table| t.get("v(a)").unwrap().re[13];
+        assert!(
+            at(&slow) < 0.6 * at(&fast),
+            "{} vs {}",
+            at(&slow),
+            at(&fast)
+        );
     }
 }

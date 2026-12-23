@@ -1,0 +1,6 @@
+RC low-pass driven by a periodic pulse
+V1 in 0 PULSE(0 3.3 100u 10n 10n 400u 1m)
+R1 in out 2.2k
+C1 out 0 100n
+.tran 5u 3m
+.end

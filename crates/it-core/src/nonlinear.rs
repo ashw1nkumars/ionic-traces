@@ -5,6 +5,14 @@ use crate::mna::Idx;
 
 pub type SlotFn<'a> = &'a mut dyn FnMut(Idx, Idx) -> Idx;
 
+/// Integration coefficients: the charge current is
+/// `i = a0 * (q - q_prev) - b * i_prev` (backward Euler has b = 0, trapezoidal 1).
+#[derive(Clone, Copy)]
+pub struct TranCoef {
+    pub a0: f64,
+    pub b: f64,
+}
+
 #[derive(Clone, Copy)]
 pub struct LoadCtx {
     pub gmin: f64,
@@ -12,6 +20,35 @@ pub struct LoadCtx {
     pub abstol: f64,
     /// First iteration of an operating point: use the initial junction guess.
     pub init: bool,
+    pub tran: Option<TranCoef>,
+}
+
+/// Charge (or flux) bookkeeping for every storage element.
+#[derive(Default, Clone)]
+pub struct Charges {
+    pub q_prev: Vec<f64>,
+    pub i_prev: Vec<f64>,
+    pub q_now: Vec<f64>,
+    pub i_now: Vec<f64>,
+}
+
+impl Charges {
+    pub fn new(n: usize) -> Self {
+        Charges {
+            q_prev: vec![0.0; n],
+            i_prev: vec![0.0; n],
+            q_now: vec![0.0; n],
+            i_now: vec![0.0; n],
+        }
+    }
+
+    /// Records charge `q` for element `k` and returns its companion current.
+    pub fn companion(&mut self, k: usize, tc: &TranCoef, q: f64) -> f64 {
+        let i = tc.a0 * (q - self.q_prev[k]) - tc.b * self.i_prev[k];
+        self.q_now[k] = q;
+        self.i_now[k] = i;
+        i
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -73,6 +110,7 @@ fn near(pred: f64, actual: f64, ctx: &LoadCtx) -> bool {
 pub struct DiodeDev {
     pub p: DiodeParams,
     t: Terms<2>,
+    qk: usize,
     vcrit: f64,
     v_old: f64,
     i_old: f64,
@@ -80,9 +118,10 @@ pub struct DiodeDev {
 }
 
 impl DiodeDev {
-    pub fn new(p: DiodeParams, anode: Idx, cathode: Idx, slot: SlotFn) -> Self {
+    pub fn new(p: DiodeParams, anode: Idx, cathode: Idx, qk: usize, slot: SlotFn) -> Self {
         DiodeDev {
             vcrit: p.vcrit(),
+            qk,
             p,
             t: Terms::new([anode, cathode], slot),
             v_old: 0.0,
@@ -91,7 +130,14 @@ impl DiodeDev {
         }
     }
 
-    pub fn load(&mut self, x: &[f64], ctx: &LoadCtx, a: &mut [f64], rhs: &mut [f64]) -> LoadOut {
+    pub fn load(
+        &mut self,
+        x: &[f64],
+        ctx: &LoadCtx,
+        ch: &mut Charges,
+        a: &mut [f64],
+        rhs: &mut [f64],
+    ) -> LoadOut {
         let mut out = LoadOut::default();
         let raw = self.t.v(x, 0) - self.t.v(x, 1);
         let v = if ctx.init {
@@ -110,9 +156,13 @@ impl DiodeDev {
         self.v_old = v;
         self.i_old = e.i;
         self.g_old = e.g;
-        let g = e.g;
+        let (mut g, mut i) = (e.g, e.i);
+        if let Some(tc) = &ctx.tran {
+            i += ch.companion(self.qk, tc, e.q);
+            g += tc.a0 * e.c;
+        }
         self.t
-            .stamp(&[[g, -g], [-g, g]], &[e.i, -e.i], &[v, 0.0], a, rhs);
+            .stamp(&[[g, -g], [-g, g]], &[i, -i], &[v, 0.0], a, rhs);
         out
     }
 }
@@ -120,14 +170,16 @@ impl DiodeDev {
 pub struct BjtDev {
     pub p: BjtParams,
     t: Terms<3>,
+    qk: usize,
     vbe_old: f64,
     vbc_old: f64,
     prev: BjtEval,
 }
 
 impl BjtDev {
-    pub fn new(p: BjtParams, c: Idx, b: Idx, e: Idx, slot: SlotFn) -> Self {
+    pub fn new(p: BjtParams, c: Idx, b: Idx, e: Idx, qk: usize, slot: SlotFn) -> Self {
         BjtDev {
+            qk,
             p,
             t: Terms::new([c, b, e], slot),
             vbe_old: 0.0,
@@ -136,7 +188,14 @@ impl BjtDev {
         }
     }
 
-    pub fn load(&mut self, x: &[f64], ctx: &LoadCtx, a: &mut [f64], rhs: &mut [f64]) -> LoadOut {
+    pub fn load(
+        &mut self,
+        x: &[f64],
+        ctx: &LoadCtx,
+        ch: &mut Charges,
+        a: &mut [f64],
+        rhs: &mut [f64],
+    ) -> LoadOut {
         let mut out = LoadOut::default();
         let pol = self.p.polarity;
         let (vc, vb, ve) = (self.t.v(x, 0), self.t.v(x, 1), self.t.v(x, 2));
@@ -175,10 +234,28 @@ impl BjtDev {
         let gc = [-e.ic_vbc, cb, -e.ic_vbe];
         let gb = [-e.ib_vbc, bb, -e.ib_vbe];
         let ge = [-(gc[0] + gb[0]), -(gc[1] + gb[1]), -(gc[2] + gb[2])];
+        let mut g = [gc, gb, ge];
+        let mut i0 = [ic, ib, -(ic + ib)];
+        if let Some(tc) = &ctx.tran {
+            // Base-emitter charge moves current from the base to the emitter,
+            // base-collector charge from the base to the collector.
+            let ie = pol * ch.companion(self.qk, tc, e.qbe);
+            let icc = pol * ch.companion(self.qk + 1, tc, e.qbc);
+            let (ge_, gc_) = (tc.a0 * e.cbe, tc.a0 * e.cbc);
+            i0[1] += ie + icc;
+            i0[2] -= ie;
+            i0[0] -= icc;
+            g[1][1] += ge_ + gc_;
+            g[1][2] -= ge_;
+            g[1][0] -= gc_;
+            g[2][2] += ge_;
+            g[2][1] -= ge_;
+            g[0][0] += gc_;
+            g[0][1] -= gc_;
+        }
         let vb0 = pol * vbe;
         let v0 = [vb0 - pol * vbc, vb0, 0.0];
-        self.t
-            .stamp(&[gc, gb, ge], &[ic, ib, -(ic + ib)], &v0, a, rhs);
+        self.t.stamp(&g, &i0, &v0, a, rhs);
         out
     }
 }
@@ -187,6 +264,7 @@ pub struct MosDev {
     pub p: MosParams,
     /// Drain, gate, source, bulk.
     t: Terms<4>,
+    qk: usize,
     vcrit: f64,
     vgs_old: f64,
     vds_old: f64,
@@ -198,8 +276,9 @@ pub struct MosDev {
 }
 
 impl MosDev {
-    pub fn new(p: MosParams, d: Idx, g: Idx, s: Idx, b: Idx, slot: SlotFn) -> Self {
+    pub fn new(p: MosParams, d: Idx, g: Idx, s: Idx, b: Idx, qk: usize, slot: SlotFn) -> Self {
         MosDev {
+            qk,
             vcrit: vcrit(VT, p.is),
             p,
             t: Terms::new([d, g, s, b], slot),
@@ -213,12 +292,14 @@ impl MosDev {
         }
     }
 
-    /// Constant overlap capacitances: (gate-source, gate-drain, gate-bulk).
-    pub fn caps(&self) -> (f64, f64, f64) {
-        (self.p.cgs, self.p.cgd, self.p.cgb)
-    }
-
-    pub fn load(&mut self, x: &[f64], ctx: &LoadCtx, a: &mut [f64], rhs: &mut [f64]) -> LoadOut {
+    pub fn load(
+        &mut self,
+        x: &[f64],
+        ctx: &LoadCtx,
+        cs: &mut Charges,
+        a: &mut [f64],
+        rhs: &mut [f64],
+    ) -> LoadOut {
         let mut out = LoadOut::default();
         let pol = self.p.polarity;
         let (vd, vg, vs, vb) = (
@@ -323,6 +404,25 @@ impl MosDev {
         g[0][0] += gbd;
         g[0][3] -= gbd;
         let v0 = [pol * vds, pol * vgs, 0.0, pol * vbs];
+        if let Some(tc) = &ctx.tran {
+            // Constant overlap capacitances from the gate to source, drain
+            // and bulk. `v0` holds actual voltages up to a common offset.
+            let (d, gt, so, bu) = (v0[0], v0[1], v0[2], v0[3]);
+            for (k, (cap, other, o)) in
+                [(self.p.cgs, so, 2), (self.p.cgd, d, 0), (self.p.cgb, bu, 3)]
+                    .into_iter()
+                    .enumerate()
+            {
+                let ic = cs.companion(self.qk + k, tc, cap * (gt - other));
+                let gc = tc.a0 * cap;
+                i0[1] += ic;
+                i0[o] -= ic;
+                g[1][1] += gc;
+                g[1][o] -= gc;
+                g[o][o] += gc;
+                g[o][1] -= gc;
+            }
+        }
         self.t.stamp(&g, &i0, &v0, a, rhs);
         out
     }
@@ -335,11 +435,18 @@ pub enum Nonlinear {
 }
 
 impl Nonlinear {
-    pub fn load(&mut self, x: &[f64], ctx: &LoadCtx, a: &mut [f64], rhs: &mut [f64]) -> LoadOut {
+    pub fn load(
+        &mut self,
+        x: &[f64],
+        ctx: &LoadCtx,
+        ch: &mut Charges,
+        a: &mut [f64],
+        rhs: &mut [f64],
+    ) -> LoadOut {
         match self {
-            Nonlinear::Diode(d) => d.load(x, ctx, a, rhs),
-            Nonlinear::Bjt(d) => d.load(x, ctx, a, rhs),
-            Nonlinear::Mos(d) => d.load(x, ctx, a, rhs),
+            Nonlinear::Diode(d) => d.load(x, ctx, ch, a, rhs),
+            Nonlinear::Bjt(d) => d.load(x, ctx, ch, a, rhs),
+            Nonlinear::Mos(d) => d.load(x, ctx, ch, a, rhs),
         }
     }
 }

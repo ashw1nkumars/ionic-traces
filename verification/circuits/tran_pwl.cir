@@ -1,0 +1,6 @@
+Piecewise linear drive into an RC
+V1 in 0 PWL(0 0 100u 2 300u 2 400u -1 700u -1 800u 0)
+R1 in out 1k
+C1 out 0 47n
+.tran 2u 1m
+.end

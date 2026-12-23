@@ -1,0 +1,6 @@
+Sine source through an RC filter with initial charge
+V1 in 0 SIN(0 2 2k)
+R1 in out 1k
+C1 out 0 220n IC=1
+.tran 5u 2m uic
+.end

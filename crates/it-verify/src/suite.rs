@@ -80,7 +80,7 @@ pub fn verify_file(path: &Path) -> Vec<Case> {
         .iter()
         .map(|a| {
             let kind = kind_of(a);
-            let comparison = match (ngspice::run(&text, a), analysis::run(&circuit, a)) {
+            let comparison = match (ngspice::run(&text, a), analysis::run_internal(&circuit, a)) {
                 (Ok(reference), Ok(ours)) => compare(&reference, &ours),
                 (Err(e), _) => Comparison::failure(format!("ngspice: {e}")),
                 (_, Err(e)) => Comparison::failure(format!("ionic: {e}")),

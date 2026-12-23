@@ -1,0 +1,13 @@
+Full-wave bridge rectifier
+V1 p m SIN(0 10 500)
+D1 p outp dmod
+D2 m outp dmod
+D3 outn p dmod
+D4 outn m dmod
+C1 outp outn 10u
+RL outp outn 1k
+Rg1 outn 0 1meg
+Rg2 m 0 1meg
+.model dmod D(IS=2e-14 N=1.2 RS=0.5 CJO=5p)
+.tran 10u 8m 0 0.5u
+.end

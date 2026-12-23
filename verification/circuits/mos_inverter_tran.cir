@@ -1,0 +1,11 @@
+CMOS inverter driving a load capacitor
+Vdd vdd 0 DC 3.3
+Vin in 0 PULSE(0 3.3 5n 1n 1n 20n 50n)
+Rg in g 1k
+Mp out g vdd vdd pm W=20u L=1u
+Mn out g 0 0 nm W=10u L=1u
+Cl out 0 100f
+.model nm NMOS(VTO=0.7 KP=110u LAMBDA=0.04 CGSO=1n CGDO=1n)
+.model pm PMOS(VTO=-0.7 KP=45u LAMBDA=0.05 CGSO=1n CGDO=1n)
+.tran 0.2n 150n 0 10p
+.end
