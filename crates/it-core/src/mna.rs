@@ -571,6 +571,12 @@ impl System {
         self.layout.size()
     }
 
+    /// How the sparse LU has been used so far: full factorizations, numeric
+    /// refactors and refactors that had to re-pivot.
+    pub fn lu_stats(&self) -> crate::lu::LuStats {
+        self.lu.stats
+    }
+
     pub fn pattern(&self) -> &Pattern {
         &self.pattern
     }
