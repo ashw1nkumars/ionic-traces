@@ -4,6 +4,7 @@
 pub mod analysis;
 pub mod circuit;
 pub mod devices;
+pub mod live;
 pub mod lu;
 pub mod mna;
 pub mod netlist;
