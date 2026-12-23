@@ -28,31 +28,35 @@ pub fn parse_value(text: &str) -> Option<f64> {
     if !seen_digit {
         return None;
     }
-    let mantissa: f64 = s[..end].parse().ok()?;
     let rest = &s[end..];
-    // Divide for negative powers: 10^k is exact in f64 for k <= 22, so
-    // `5 / 1e6` rounds correctly where `5 * 1e-6` would not.
-    let (mult, div) = if rest.starts_with("meg") {
-        (1e6, 1.0)
+    // Fold the suffix into the decimal exponent and parse once, so `0.2u`
+    // is the double nearest 2e-7 rather than 0.2 divided by 1e6.
+    let (suffix_exp, mil) = if rest.starts_with("meg") {
+        (6, false)
     } else if rest.starts_with("mil") {
-        (25.4, 1e6)
+        (-6, true)
     } else {
         match rest.bytes().next() {
-            Some(b'f') => (1.0, 1e15),
-            Some(b'p') => (1.0, 1e12),
-            Some(b'n') => (1.0, 1e9),
-            Some(b'u') => (1.0, 1e6),
-            Some(b'm') => (1.0, 1e3),
-            Some(b'k') => (1e3, 1.0),
-            Some(b'g') => (1e9, 1.0),
-            Some(b't') => (1e12, 1.0),
-            _ => (1.0, 1.0),
+            Some(b'f') => (-15, false),
+            Some(b'p') => (-12, false),
+            Some(b'n') => (-9, false),
+            Some(b'u') => (-6, false),
+            Some(b'm') => (-3, false),
+            Some(b'k') => (3, false),
+            Some(b'g') => (9, false),
+            Some(b't') => (12, false),
+            _ => (0, false),
         }
     };
     if !rest.bytes().all(|b| b.is_ascii_alphabetic()) {
         return None;
     }
-    Some(mantissa * mult / div)
+    let (base, exp) = match s[..end].split_once('e') {
+        Some((m, e)) => (m, e.parse::<i32>().ok()?),
+        None => (&s[..end], 0),
+    };
+    let v: f64 = format!("{base}e{}", exp + suffix_exp).parse().ok()?;
+    Some(if mil { v * 25.4 } else { v })
 }
 
 fn exponent_follows(rest: &[u8]) -> bool {
@@ -100,6 +104,14 @@ mod tests {
         assert!(close(parse_value("1kohm").unwrap(), 1000.0));
         assert!(close(parse_value("5V").unwrap(), 5.0));
         assert!(close(parse_value("1.5mA").unwrap(), 1.5e-3));
+    }
+
+    #[test]
+    fn suffixes_give_the_nearest_double() {
+        assert_eq!(parse_value("0.2u"), Some(2e-7));
+        assert_eq!(parse_value("0.1n"), Some(1e-10));
+        assert_eq!(parse_value("1.5e3k"), Some(1.5e6));
+        assert_eq!(parse_value("2.2meg"), Some(2.2e6));
     }
 
     #[test]

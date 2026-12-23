@@ -36,19 +36,27 @@ fn run_with(circuit: &Circuit, analysis: &Analysis, raw: bool) -> Result<Table, 
             tmax,
             uic,
         } => sys.tran(*tstep, *tstop, *tstart, *tmax, *uic),
+        Analysis::Ac {
+            sweep,
+            points,
+            fstart,
+            fstop,
+        } => sys.ac(*sweep, *points, *fstart, *fstop),
         Analysis::Dc {
             source,
             start,
             stop,
             step,
         } => sys.dc_sweep(source, *start, *stop, *step),
-        other => Err(SimError::Invalid(format!(
-            "analysis {other:?} is not supported yet"
-        ))),
     }
 }
 
 /// Runs every analysis in the circuit, in netlist order.
 pub fn run_all(circuit: &Circuit) -> Vec<Result<Table, SimError>> {
     circuit.analyses.iter().map(|a| run(circuit, a)).collect()
+}
+
+/// AC response at explicit frequencies (used to compare on a reference grid).
+pub fn run_ac_at(circuit: &Circuit, freqs: &[f64]) -> Result<Table, SimError> {
+    System::new(circuit)?.ac_at(freqs)
 }
