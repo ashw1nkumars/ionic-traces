@@ -104,7 +104,7 @@ impl Live {
     pub fn advance(&mut self, dt: f64, max_steps: usize) -> Result<f64, SimError> {
         let start = self.run.t;
         let target = start + dt;
-        let eps = 1e-12 * target.abs().max(self.hmax);
+        let eps = 1e-6 * self.hmax;
         let mut steps = 0;
         while self.run.t < target - eps && steps < max_steps {
             self.sys.tran_step(&mut self.run, target)?;

@@ -1006,18 +1006,21 @@ impl System {
     pub fn tran_step(&mut self, run: &mut TranRun, t_limit: f64) -> Result<(), SimError> {
         let (reltol, abstol) = (self.circuit.options.reltol, self.circuit.options.abstol);
         let limit = t_limit.min(run.tstop);
+        // A step that would stop a sliver short of a breakpoint or the limit
+        // is stretched to reach it; the sliver step itself would be ill-conditioned.
+        let sliver = run.eps.max(1e-6 * run.hmax);
         loop {
             let mut h = run.h.min(run.hmax).min(limit - run.t);
             let mut at_bp = false;
             let mut t_end = run.t + h;
             if let Some(bp) = self.next_breakpoint(run.t) {
-                if t_end >= bp - run.eps {
+                if t_end >= bp - sliver {
                     h = bp - run.t;
                     t_end = bp;
                     at_bp = true;
                 }
             }
-            if t_end >= limit - run.eps {
+            if t_end >= limit - sliver {
                 h = limit - run.t;
                 t_end = limit;
                 at_bp = false;
