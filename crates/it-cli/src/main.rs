@@ -8,6 +8,7 @@ use std::process::ExitCode;
 const USAGE: &str = "usage:
   ionic run <netlist.cir>
   ionic verify <circuits-dir> [--report <path>]
+  ionic bench <netlist.cir>... [--seconds <n>]
   ionic --version";
 
 fn main() -> ExitCode {
@@ -19,6 +20,7 @@ fn main() -> ExitCode {
         }
         Some("run") if args.len() == 2 => run(Path::new(&args[1])),
         Some("verify") if args.len() >= 2 => verify(&args[1..]),
+        Some("bench") if args.len() >= 2 => bench(&args[1..]),
         _ => Err(USAGE.to_string()),
     };
     match result {
@@ -87,6 +89,63 @@ fn format_table(t: &Table, a: &it_core::circuit::Analysis) -> String {
         let _ = writeln!(s, "{}", row.join("\t"));
     }
     s
+}
+
+/// Simulated time per wall-clock second of live stepping, as a Markdown table.
+fn bench(args: &[String]) -> Result<u8, String> {
+    let mut seconds = 2.0;
+    let mut files = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--seconds" {
+            seconds = it
+                .next()
+                .and_then(|s| s.parse().ok())
+                .ok_or("--seconds needs a number")?;
+        } else {
+            files.push(PathBuf::from(a));
+        }
+    }
+    println!("| circuit | simulated time per wall second | internal steps per second |");
+    println!("|---|---|---|");
+    for f in files {
+        let text = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+        let name = f
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let mut sim = it_core::live::Live::new(&text, 0.0).map_err(|e| format!("{name}: {e}"))?;
+        let chunk = sim.hmax() * 1000.0;
+        let warm = std::time::Instant::now();
+        while warm.elapsed().as_secs_f64() < 0.2 {
+            sim.advance(chunk, usize::MAX)
+                .map_err(|e| format!("{name}: {e}"))?;
+        }
+        let (t0, s0) = (sim.time(), sim.counters().0);
+        let start = std::time::Instant::now();
+        while start.elapsed().as_secs_f64() < seconds {
+            sim.advance(chunk, usize::MAX)
+                .map_err(|e| format!("{name}: {e}"))?;
+        }
+        let wall = start.elapsed().as_secs_f64();
+        let rate = (sim.time() - t0) / wall;
+        let steps = (sim.counters().0 - s0) as f64 / wall;
+        println!("| {name} | {} | {steps:.3e} |", engineering_seconds(rate));
+    }
+    Ok(0)
+}
+
+fn engineering_seconds(t: f64) -> String {
+    let (scale, unit) = if t >= 1.0 {
+        (1.0, "s")
+    } else if t >= 1e-3 {
+        (1e3, "ms")
+    } else if t >= 1e-6 {
+        (1e6, "us")
+    } else {
+        (1e9, "ns")
+    };
+    format!("{:.2} {unit}", t * scale)
 }
 
 fn verify(args: &[String]) -> Result<u8, String> {
