@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>ionic-traces</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  </head>
+  <body>
+    <div class="app" id="app">
+      <header class="topbar" id="topbar"></header>
+      <nav class="palette" id="palette" aria-label="Tools and parts"></nav>
+      <main class="stage" id="stage">
+        <canvas id="canvas" aria-label="Schematic editor"></canvas>
+        <div class="hud" id="hud"></div>
+        <div class="empty" id="empty" hidden></div>
+      </main>
+      <aside class="inspector" id="inspector" aria-label="Inspector"></aside>
+      <footer class="status" id="status"></footer>
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
