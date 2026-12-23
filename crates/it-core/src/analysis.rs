@@ -11,6 +11,12 @@ pub fn run(circuit: &Circuit, analysis: &Analysis) -> Result<Table, SimError> {
             let x = sys.op()?;
             Ok(sys.table_from(&x))
         }
+        Analysis::Dc {
+            source,
+            start,
+            stop,
+            step,
+        } => sys.dc_sweep(source, *start, *stop, *step),
         other => Err(SimError::Invalid(format!(
             "analysis {other:?} is not supported yet"
         ))),
