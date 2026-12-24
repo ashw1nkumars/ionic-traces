@@ -4,7 +4,7 @@ A circuit simulator written from scratch and checked against ngspice, with a bro
 
 <p align="center"><img src="docs/identity/reel.svg" alt="ionic-traces identity reel" width="100%"></p>
 
-Identity reel, also as [MP4](docs/identity/reel.mp4).
+Identity reel, also as MP4 at [1920x1080](docs/identity/reel.mp4) and [2560x1440](docs/identity/reel-2560.mp4).
 
 ![The live editor: a common-emitter amplifier running, with the readout card of the transistor](docs/img/desktop-editor.png)
 
