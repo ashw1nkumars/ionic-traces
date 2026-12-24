@@ -2,7 +2,7 @@
 
 `reel.svg` is the motion identity of ionic-traces: 11 scenes in 27.9 seconds, looping. It is drawn
 in code (SVG and CSS, no video, no script), so GitHub plays it inline. `reel.mp4` is the same reel
-at 1920x1080 and 30 fps for sharing, and `poster.png` is its closing frame. With reduced motion
+at 2560x1440 and 30 fps for sharing, and `poster.png` is its closing frame. With reduced motion
 turned on, the SVG shows the closing frame as a still.
 
 Scenes:
