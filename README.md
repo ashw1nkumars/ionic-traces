@@ -2,6 +2,10 @@
 
 A circuit simulator written from scratch and checked against ngspice, with a browser editor where the circuit runs the moment it has a source and a ground: wires take the color of their voltage, dots flow with the current, and a scope plots the waveforms while you edit.
 
+<p align="center"><img src="docs/identity/reel.svg" alt="ionic-traces identity reel" width="100%"></p>
+
+Identity reel, also as [MP4](docs/identity/reel.mp4).
+
 ![The live editor: a common-emitter amplifier running, with the readout card of the transistor](docs/img/desktop-editor.png)
 
 ![A Sallen-Key low-pass: AC analysis on a log frequency axis, gain and phase](docs/img/desktop-analysis.png)
