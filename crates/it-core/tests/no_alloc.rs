@@ -1,24 +1,42 @@
 //! The per-step path must not allocate once the simulation is set up.
 //! The warm-up runs a few source periods so the solver's re-pivot buffers
 //! have reached the size the circuit needs.
+//!
+//! Allocations are counted per thread: the test harness runs these tests in
+//! parallel threads, and a single shared counter also counted the other
+//! tests' set-up, which made them fail now and then in CI.
 
 use it_core::live::Live;
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::cell::Cell;
 
 struct Counting;
-static ALLOCS: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    // `const` and a `Cell` with no destructor: safe to touch from inside the
+    // allocator, and it never allocates itself.
+    static ALLOCS: Cell<usize> = const { Cell::new(0) };
+}
+
+fn bump() {
+    // `try_with`: the thread may be tearing down its locals.
+    let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
+}
+
+fn allocations_so_far() -> usize {
+    ALLOCS.with(|c| c.get())
+}
 
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
+        bump();
         System.alloc(l)
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         System.dealloc(p, l)
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
+        bump();
         System.realloc(p, l, n)
     }
 }
@@ -29,10 +47,10 @@ static A: Counting = Counting;
 fn allocations_while_stepping(netlist: &str, warmup: f64, run: f64) -> usize {
     let mut s = Live::new(netlist, 0.0).unwrap();
     s.advance(warmup, usize::MAX).unwrap();
-    let before = ALLOCS.load(Ordering::Relaxed);
+    let before = allocations_so_far();
     let adv = s.advance(run, usize::MAX).unwrap();
     assert!(adv > 0.0);
-    ALLOCS.load(Ordering::Relaxed) - before
+    allocations_so_far() - before
 }
 
 #[test]
